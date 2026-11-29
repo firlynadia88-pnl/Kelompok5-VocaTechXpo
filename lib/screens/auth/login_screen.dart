@@ -1,24 +1,19 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-
 import '../../utils/constants.dart';
 import '../../widgets/starry_sky.dart';
-import '../client/dashboard_screen.dart';
-import '../organizer/organizer_dashboard_screen.dart';
+import '../client/dashboard_screen.dart' as client;
+import '../organizer/organizer_dashboard_screen.dart' as organizer;
 import 'register_screen.dart';
-
 // ==================== LOGIN SCREEN ====================
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
-
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
-
 class _LoginScreenState extends State<LoginScreen>
     with TickerProviderStateMixin {
   final TextEditingController _usernameController = TextEditingController();
@@ -29,30 +24,32 @@ class _LoginScreenState extends State<LoginScreen>
   final TextEditingController _adminEmailController = TextEditingController();
   final TextEditingController _adminPasswordController =
       TextEditingController();
-
   String? _selectedOrganizerUkm;
   bool _obscurePassword = true;
   bool _rememberMe = false;
   int _selectedRoleTab = 0;
   bool _isLoading = false;
-
   late AnimationController _starController;
   late AnimationController _shimmerController;
   late final List<Star> _stars;
-
   @override
   void initState() {
     super.initState();
+    // Pastikan semua kolom login dimulai dalam keadaan kosong.
+    _usernameController.clear();
+    _emailController.clear();
+    _passwordController.clear();
+    _adminUsernameController.clear();
+    _adminEmailController.clear();
+    _adminPasswordController.clear();
     _starController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 15),
     )..repeat();
-
     _shimmerController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 2),
     )..repeat(reverse: true);
-
     final random = Random(42);
     _stars = List.generate(
       75,
@@ -65,7 +62,6 @@ class _LoginScreenState extends State<LoginScreen>
       ),
     );
   }
-
   @override
   void dispose() {
     _usernameController.dispose();
@@ -78,26 +74,22 @@ class _LoginScreenState extends State<LoginScreen>
     _shimmerController.dispose();
     super.dispose();
   }
-
   Future<void> _handleLogin() async {
     final String username =
         (_selectedRoleTab == 0
                 ? _usernameController.text
                 : _adminUsernameController.text)
             .trim();
-
     final String email =
         (_selectedRoleTab == 0
                 ? _emailController.text
                 : _adminEmailController.text)
             .trim();
-
     final String password =
         (_selectedRoleTab == 0
                 ? _passwordController.text
                 : _adminPasswordController.text)
             .trim();
-
     if (username.isEmpty || email.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -107,24 +99,19 @@ class _LoginScreenState extends State<LoginScreen>
       );
       return;
     }
-
     setState(() => _isLoading = true);
-
     try {
       final AuthResponse response = await Supabase.instance.client.auth
           .signInWithPassword(email: email, password: password);
-
       final user = response.user;
       if (user == null) {
         throw const AuthException('Login tidak menghasilkan sesi pengguna.');
       }
-
       final metadata = user.userMetadata ?? <String, dynamic>{};
       final registeredUsername =
           (metadata['username'] ?? metadata['full_name'] ?? '')
               .toString()
               .trim();
-
       if (registeredUsername.isNotEmpty &&
           registeredUsername.toLowerCase() != username.toLowerCase()) {
         await Supabase.instance.client.auth.signOut();
@@ -137,16 +124,13 @@ class _LoginScreenState extends State<LoginScreen>
         );
         return;
       }
-
       late final String profileRole;
-
       try {
         final profile = await Supabase.instance.client
             .from('profiles')
             .select('role')
             .eq('id', user.id)
             .maybeSingle();
-
         profileRole = (profile?['role'] ?? '').toString().trim().toLowerCase();
       } catch (profileError) {
         await Supabase.instance.client.auth.signOut();
@@ -155,12 +139,10 @@ class _LoginScreenState extends State<LoginScreen>
           'Pastikan SQL Supabase sudah dijalankan. Detail: $profileError',
         );
       }
-
       final bool isOrganizer =
           profileRole == 'organizer' || profileRole == 'admin';
       final bool isClient =
           profileRole == 'mahasiswa' || profileRole == 'client';
-
       if (!isOrganizer && !isClient) {
         await Supabase.instance.client.auth.signOut();
         if (!mounted) return;
@@ -175,13 +157,10 @@ class _LoginScreenState extends State<LoginScreen>
         );
         return;
       }
-
       if (!mounted) return;
-
       final Widget destination = isOrganizer
-          ? const OrganizerDashboardScreen()
-          : const DashboardScreen();
-
+          ? const organizer.OrganizerDashboardScreen()
+          : const client.DashboardScreen();
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute<void>(builder: (_) => destination),
@@ -190,7 +169,6 @@ class _LoginScreenState extends State<LoginScreen>
     } on AuthException catch (e) {
       final message = e.message.toLowerCase();
       String errorMessage;
-
       if (message.contains('email not confirmed') ||
           message.contains('email_not_confirmed')) {
         errorMessage =
@@ -205,7 +183,6 @@ class _LoginScreenState extends State<LoginScreen>
       } else {
         errorMessage = 'Login gagal: ${e.message}';
       }
-
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -229,11 +206,9 @@ class _LoginScreenState extends State<LoginScreen>
       if (mounted) setState(() => _isLoading = false);
     }
   }
-
   @override
   Widget build(BuildContext context) {
     final bool isDesktop = MediaQuery.sizeOf(context).width > 900;
-
     return Scaffold(
       backgroundColor: const Color(0xFF060409),
       body: Stack(
@@ -523,7 +498,6 @@ class _LoginScreenState extends State<LoginScreen>
       ),
     );
   }
-
   Widget _buildLoginFormCard() {
     return ClipRRect(
       borderRadius: BorderRadius.circular(24),
@@ -719,6 +693,9 @@ class _LoginScreenState extends State<LoginScreen>
                                 ? _passwordController
                                 : _adminPasswordController,
                             obscureText: _obscurePassword,
+                            autofillHints: const <String>[],
+                            enableSuggestions: false,
+                            autocorrect: false,
                             style: const TextStyle(
                               fontSize: 13,
                               color: Colors.black87,
@@ -978,7 +955,6 @@ class _LoginScreenState extends State<LoginScreen>
       ),
     );
   }
-
   Widget _buildPortfolioInputField({
     required String label,
     required TextEditingController controller,
@@ -1015,6 +991,9 @@ class _LoginScreenState extends State<LoginScreen>
                 child: TextField(
                   controller: controller,
                   keyboardType: keyboardType,
+                  autofillHints: const <String>[],
+                  enableSuggestions: false,
+                  autocorrect: false,
                   style: const TextStyle(fontSize: 13, color: Colors.black87),
                   decoration: InputDecoration(
                     border: InputBorder.none,
@@ -1031,7 +1010,6 @@ class _LoginScreenState extends State<LoginScreen>
       ],
     );
   }
-
   Widget _buildGlassDropdown({
     required String? value,
     required String hint,
@@ -1039,7 +1017,6 @@ class _LoginScreenState extends State<LoginScreen>
     required ValueChanged<String?> onChanged,
   }) {
     final bool hasItems = items.isNotEmpty;
-
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: !hasItems
@@ -1132,7 +1109,6 @@ class _LoginScreenState extends State<LoginScreen>
                                   itemBuilder: (context, index) {
                                     final item = items[index];
                                     final selectedItem = item == value;
-
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
@@ -1202,7 +1178,6 @@ class _LoginScreenState extends State<LoginScreen>
                   );
                 },
               );
-
               if (selected != null) {
                 onChanged(selected);
               }

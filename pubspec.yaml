@@ -11,7 +11,7 @@ dependencies:
 
   cupertino_icons: ^1.0.8
   http: ^1.6.0
-  supabase_flutter: ^2.5.4
+  supabase_flutter: ^2.8.0
   flutter_dotenv: ^5.2.1
   file_picker: ^13.3.0
   geolocator: ^14.0.1
@@ -19,6 +19,9 @@ dependencies:
   google_maps_flutter: ^2.19.0
   cached_network_image: ^3.4.1
   latlong2: ^0.10.1
+  pdf: ^3.13.1
+  url_launcher: ^6.3.3
+  printing: ^5.15.1
 
 dev_dependencies:
   flutter_test:

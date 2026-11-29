@@ -1,14 +1,23 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import '../models/chat_message.dart';
 
 class ChatService {
+  // Mencegah dua handler berbeda mengirim pesan bersamaan ke room dan pengirim yang sama.
+  static final Set<String> _activeMessageLocks = <String>{};
+
   final SupabaseClient supabase = Supabase.instance.client;
 
   // Reading API Key dynamically via getter
   String get groqApiKey => dotenv.env['GROQ_API_KEY'] ?? '';
+
+  int _toInt(dynamic value) {
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '') ?? 0;
+  }
 
   // 1. Stream pesan realtime dari Supabase
   Stream<List<ChatMessage>> streamMessages(String conversationId) {
@@ -27,32 +36,35 @@ class ChatService {
     required String senderType,
     String? imageUrl,
   }) async {
-    try {
-      final String userId =
-          supabase.auth.currentUser?.id ?? '00000000-0000-0000-0000-000000000001';
+    final lockKey = '$conversationId::$senderType';
+    if (!_activeMessageLocks.add(lockKey)) {
+      debugPrint('Pengiriman duplikat ditahan untuk room $conversationId.');
+      return;
+    }
 
-      // A. Cek status & topik UKM percakapan di Supabase
+    try {
+      final user = supabase.auth.currentUser;
+      if (user == null) {
+        throw StateError('Sesi login tidak ditemukan. Silakan login kembali.');
+      }
+
+      // Room harus dibuat dari halaman pilih UKM milik Client.
+      // ChatService hanya mengirim pesan ke room yang memang sudah ada.
       final existing = await supabase
           .from('conversations')
-          .select('id, status, topic')
+          .select('id, status, topic, unread_count')
           .eq('id', conversationId)
           .maybeSingle();
 
-      String status = 'bot';
-      String ukmTopic = 'Voca-TechXpo';
-
       if (existing == null) {
-        await supabase.from('conversations').insert({
-          'id': conversationId,
-          'user_id': userId,
-          'client_id': userId,
-          'status': 'bot',
-          'unread_count': 0,
-        });
-      } else {
-        status = (existing['status'] ?? 'bot').toString();
-        ukmTopic = (existing['topic'] ?? 'Voca-TechXpo').toString();
+        throw StateError(
+          'Room percakapan tidak ditemukan. Pilih UKM terlebih dahulu dari halaman chat Client.',
+        );
       }
+
+      String status = (existing['status'] ?? 'bot').toString().toLowerCase();
+      final String ukmTopic = (existing['topic'] ?? 'Voca-TechXpo').toString();
+      final int currentUnread = _toInt(existing['unread_count']);
 
       // B. Simpan pesan pengirim (User/Organizer) ke tabel messages
       await supabase.from('messages').insert({
@@ -99,20 +111,24 @@ class ChatService {
         await supabase.from('conversations').update({
           'last_message': previewText,
           'last_message_at': DateTime.now().toIso8601String(),
-          'unread_count': 1,
+          'unread_count': currentUnread + 1,
         }).eq('id', conversationId);
       }
       // E. Jika Organizer membalas pesan Client
       else if (senderType == 'organizer') {
         await markUserMessagesAsRead(conversationId);
         await supabase.from('conversations').update({
+          'status': 'organizer',
           'last_message': previewText,
           'last_message_at': DateTime.now().toIso8601String(),
           'unread_count': 0,
         }).eq('id', conversationId);
       }
     } catch (e) {
-      print('Error sending message: $e');
+      debugPrint('Error sending message: $e');
+      rethrow;
+    } finally {
+      _activeMessageLocks.remove(lockKey);
     }
   }
 
@@ -123,7 +139,7 @@ class ChatService {
   }) async {
     try {
       if (groqApiKey.isEmpty) {
-        print('GROQ API KEY WARNING: Key tidak ditemukan di file .env');
+        debugPrint('GROQ API KEY WARNING: Key tidak ditemukan di file .env');
         return 'Maaf, API Key Groq belum terkonfigurasi di file .env.';
       }
 
@@ -189,24 +205,48 @@ ATURAN FORMAT PESAN (WAJIB):
         }),
       );
 
-      print('Groq Status Code: ${response.statusCode}');
+      debugPrint('Groq Status Code: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         return data['choices'][0]['message']['content'];
       } else {
-        print('Groq Response Body: ${response.body}');
+        debugPrint('Groq Response Body: ${response.body}');
         return 'Maaf, gagal terhubung ke Groq API (Error: ${response.statusCode}).';
       }
     } catch (e) {
-      print('Error Groq Exception: $e');
+      debugPrint('Error Groq Exception: $e');
       return 'Maaf, gagal terhubung ke sistem AI.';
     }
   }
 
-  // 4. Fungsi Beralih dari AI ke Organizer saat tombol "Chat Organizer" diklik
+  // 4. Beralih dari AI ke Organizer saat tombol "Chat Organizer" diklik.
   Future<bool> switchToOrganizer(String conversationId) async {
-    // 4B. Fungsi Kembali dari Organizer ke Mode Chatbot AI
+    try {
+      const takeoverMsg =
+          'Pesanmu sudah dialihkan ke Organizer. Admin UKM akan segera membalas di ruang obrolan ini, silakan tulis detail pertanyaan atau bukti transfermu ya.';
+
+      await supabase.from('conversations').update({
+        'status': 'organizer',
+        'last_message': 'Meminta terhubung dengan Organizer',
+        'last_message_at': DateTime.now().toIso8601String(),
+        'unread_count': 1,
+      }).eq('id', conversationId);
+
+      await supabase.from('messages').insert({
+        'conversation_id': conversationId,
+        'sender_type': 'bot',
+        'message': takeoverMsg,
+      });
+
+      return true;
+    } catch (e) {
+      debugPrint('Error switching to organizer: $e');
+      return false;
+    }
+  }
+
+  // 4B. Kembali dari Organizer ke mode Chatbot AI.
   Future<bool> switchToAi(String conversationId) async {
     try {
       const backToAiMsg =
@@ -227,31 +267,7 @@ ATURAN FORMAT PESAN (WAJIB):
 
       return true;
     } catch (e) {
-      print('Error switching back to AI: $e');
-      return false;
-    }
-  }
-
-    try {
-      const takeoverMsg =
-          'Pesanmu sudah dialihkan ke Organizer. Admin UKM akan segera membalas di ruang obrolan ini, silakan tulis detail pertanyaan atau bukti transfermu ya.';
-
-      await supabase.from('conversations').update({
-        'status': 'organizer',
-        'last_message': 'Meminta terhubung dengan Organizer',
-        'last_message_at': DateTime.now().toIso8601String(),
-        'unread_count': 1,
-      }).eq('id', conversationId);
-
-      await supabase.from('messages').insert({
-        'conversation_id': conversationId,
-        'sender_type': 'bot',
-        'message': takeoverMsg,
-      });
-
-      return true;
-    } catch (e) {
-      print('Error switching to organizer: $e');
+      debugPrint('Error switching back to AI: $e');
       return false;
     }
   }
@@ -269,7 +285,7 @@ ATURAN FORMAT PESAN (WAJIB):
           .update({'status': 'bot', 'unread_count': 0})
           .eq('id', conversationId);
     } catch (e) {
-      print('Error clearing messages: $e');
+      debugPrint('Error clearing messages: $e');
     }
   }
 
@@ -282,8 +298,13 @@ Future<void> markUserMessagesAsRead(String conversationId) async {
         .eq('conversation_id', conversationId)
         .eq('sender_type', 'user')
         .eq('is_read', false);
+
+    await supabase
+        .from('conversations')
+        .update({'unread_count': 0})
+        .eq('id', conversationId);
   } catch (e) {
-    print('Error marking messages as read: $e');
+    debugPrint('Error marking messages as read: $e');
   }
 }
 

@@ -25,6 +25,12 @@ class OrganizerProductsScreen extends StatefulWidget {
 class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
   static const Color _purple = Color(0xFF581C87);
   static const Color _accent = Color(0xFF8050F6);
+  bool get _dark => Theme.of(context).brightness == Brightness.dark;
+  Color get _surface => _dark ? const Color(0xFF172235) : Colors.white;
+  Color get _surfaceAlt => _dark ? const Color(0xFF202F45) : const Color(0xFFF8FAFC);
+  Color get _ink => _dark ? const Color(0xFFF1F5F9) : const Color(0xFF21163F);
+  Color get _muted => _dark ? const Color(0xFFB7C3D5) : const Color(0xFF777493);
+  Color get _border => _dark ? const Color(0xFF34445A) : const Color(0xFFEAE4F8);
   final _eventFormKey = GlobalKey<FormState>();
   final _eventName = TextEditingController();
   final _eventCategory = TextEditingController();
@@ -663,15 +669,25 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
   }
 
   Future<PlatformFile?> _pickImage() async {
-    final file = await FilePicker.pickFile(type: FileType.image);
-    if (file == null) return null;
-
     try {
-      await file.readAsBytes();
+      // file_picker 13.x menggunakan API statis pickFile().
+      // Data file dibaca secara asynchronous melalui readAsBytes().
+      final file = await FilePicker.pickFile(type: FileType.image);
+      if (file == null) return null;
+
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        _showMessage(
+          'File gambar kosong atau tidak dapat dibaca. Coba pilih gambar lain.',
+          isError: true,
+        );
+        return null;
+      }
+
       return file;
     } catch (e) {
       _showMessage(
-        'File tidak dapat dibaca. Silakan pilih gambar lain.',
+        'Gagal memilih atau membaca gambar: $e',
         isError: true,
       );
       return null;
@@ -688,7 +704,12 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
         : (safeExt == 'webp' ? 'image/webp' : 'image/jpeg');
     final path =
         '${user.id}/$folder/${DateTime.now().microsecondsSinceEpoch}.$safeExt';
+    // Pada file_picker 13.x, PlatformFile.bytes sudah tidak tersedia.
+    // Gunakan readAsBytes() untuk Android, iOS, desktop, dan web.
     final fileBytes = await file.readAsBytes();
+    if (fileBytes.isEmpty) {
+      throw Exception('Data gambar kosong atau tidak dapat dibaca.');
+    }
     await Supabase.instance.client.storage
         .from('voca-media')
         .uploadBinary(
@@ -855,7 +876,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
             const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
         prefixIcon: Icon(icon, color: _accent, size: 20),
         filled: true,
-        fillColor: Colors.white,
+        fillColor: _surface,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(13),
           borderSide: const BorderSide(color: Color(0xFFE4D9FF)),
@@ -883,7 +904,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
         constraints: const BoxConstraints(minHeight: 150),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: const Color(0xFFFCFAFF),
+          color: _surfaceAlt,
           borderRadius: BorderRadius.circular(15),
           border: Border.all(
             color: const Color(0xFFD8C9F8),
@@ -902,9 +923,9 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                   const SizedBox(height: 8),
                   Text(
                     title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF35245D),
+                      color: _ink,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -930,9 +951,9 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                     textAlign: TextAlign.center,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF35245D),
+                      color: _ink,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -1126,7 +1147,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                 width: double.infinity,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
+                  color: _surfaceAlt,
                   border: Border.all(color: const Color(0xFF94A3B8)),
                   borderRadius: BorderRadius.circular(4),
                 ),
@@ -1205,18 +1226,18 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
         margin: const EdgeInsets.only(top: 16),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: const Color(0xFFF8F5FF),
+          color: _dark ? const Color(0xFF28213B) : const Color(0xFFF8F5FF),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: const Color(0xFFDCCBFF)),
         ),
-        child: const Row(
+        child: Row(
           children: [
-            Icon(Icons.map_outlined, color: _accent),
+            const Icon(Icons.map_outlined, color: _accent),
             SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Pilih kategori event terlebih dahulu untuk menampilkan denah booth atau kursi.',
-                style: TextStyle(color: Color(0xFF777493), height: 1.4),
+                style: TextStyle(color: _muted, height: 1.4),
               ),
             ),
           ],
@@ -1239,7 +1260,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
       margin: const EdgeInsets.only(top: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8F5FF),
+        color: _dark ? const Color(0xFF28213B) : const Color(0xFFF8F5FF),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFFDCCBFF)),
       ),
@@ -1253,10 +1274,10 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
             Expanded(
               child: Text(
                 isSeat ? 'Atur Denah Kursi' : 'Atur Denah Booth',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFF35245D),
+                  color: _ink,
                 ),
               ),
             ),
@@ -1266,7 +1287,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
             isSeat
                 ? 'Denah berisi 5 kursi pada setiap baris, 10 baris ke belakang di sisi kiri dan kanan, dengan lorong di tengah. Ketuk kursi untuk membuka/menutup penjualan.'
                 : 'Atur booth untuk kategori $category. Booth yang ditutup tidak akan tersedia untuk dipilih client.',
-            style: const TextStyle(fontSize: 12, height: 1.45, color: Color(0xFF777493)),
+            style: TextStyle(fontSize: 12, height: 1.45, color: _muted),
           ),
           const SizedBox(height: 12),
           Container(
@@ -1323,7 +1344,7 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                           margin: const EdgeInsets.only(bottom: 7),
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: const Color(0xFFE7DDF8),
+                            color: _dark ? const Color(0xFF34445A) : const Color(0xFFE7DDF8),
                             borderRadius: BorderRadius.circular(5),
                           ),
                           child: const Icon(Icons.more_vert, size: 13, color: _purple),
@@ -1780,9 +1801,9 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: _surface,
                 shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFFE5E0F4), width: 1.2),
+                border: Border.all(color: _border, width: 1.2),
               ),
               child: IconButton(
                 tooltip: 'Kembali',
@@ -1798,18 +1819,18 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
               ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Text(
                 'Produk Saya',
-                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: Color(0xFF21163F)),
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: _ink),
               ),
             ),
           ],
         ),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           'Buat dan unggah event di sini. Pengelolaan, pengeditan, dan penghapusan event tersedia di Kelola Booth.',
-          style: TextStyle(color: Color(0xFF777493), height: 1.5),
+          style: TextStyle(color: _muted, height: 1.5),
         ),
         const SizedBox(height: 22),
         _sectionCard(
@@ -1852,8 +1873,8 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                                 _displaySectionOptions[_selectedDisplaySection] ??
                                     'Pilih kategori poster',
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFF35245D),
+                                style: TextStyle(
+                                  color: _ink,
                                   fontSize: 16,
                                 ),
                               ),
@@ -2072,8 +2093,8 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                                   Expanded(
                                     child: Text(
                                       _priceMode == 'free' ? 'Gratis' : 'Berbayar',
-                                      style: const TextStyle(
-                                        color: Color(0xFF35245D),
+                                      style: TextStyle(
+                                        color: _ink,
                                         fontSize: 16,
                                       ),
                                     ),
@@ -2197,19 +2218,19 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                     child: Column(
                       children: [
                         Container(
-                          color: Colors.white,
+                          color: _surface,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
                             vertical: 8,
                           ),
                           child: Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text(
                                   'Tampilan Peta',
                                   style: TextStyle(
                                     fontWeight: FontWeight.w800,
-                                    color: Color(0xFF35245D),
+                                    color: _ink,
                                   ),
                                 ),
                               ),
@@ -2506,12 +2527,12 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        const Text(
+        Text(
           'Banner Promosi Saya',
           style: TextStyle(
             fontSize: 19,
             fontWeight: FontWeight.w900,
-            color: Color(0xFF21163F),
+            color: _ink,
           ),
         ),
         const SizedBox(height: 12),
@@ -2539,9 +2560,9 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
   }) => Container(
     padding: const EdgeInsets.all(20),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: _surface,
       borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: const Color(0xFFEAE4F8)),
+      border: Border.all(color: _border),
       boxShadow: const [
         BoxShadow(
           color: Color(0x08000000),
@@ -2571,18 +2592,18 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
-                      color: Color(0xFF21163F),
+                      color: _ink,
                     ),
                   ),
                   const SizedBox(height: 3),
                   Text(
                     subtitle,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
-                      color: Color(0xFF777493),
+                      color: _muted,
                       height: 1.4,
                     ),
                   ),
@@ -2601,11 +2622,11 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
     width: double.infinity,
     padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: _surface,
       borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: const Color(0xFFEAE4F8)),
+      border: Border.all(color: _border),
     ),
-    child: Text(text, style: const TextStyle(color: Color(0xFF777493))),
+    child: Text(text, style: TextStyle(color: _muted)),
   );
 
   Widget _contentTile({
@@ -2618,9 +2639,9 @@ class _OrganizerProductsScreenState extends State<OrganizerProductsScreen> {
     margin: const EdgeInsets.only(bottom: 12),
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: _surface,
       borderRadius: BorderRadius.circular(15),
-      border: Border.all(color: const Color(0xFFEAE4F8)),
+      border: Border.all(color: _border),
     ),
     child: Column(
       children: [

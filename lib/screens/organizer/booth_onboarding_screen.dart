@@ -1,24 +1,13 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:math';
-import 'dart:ui';
-import 'dart:ui' as ui;
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
-import 'package:google_maps_flutter/google_maps_flutter.dart' as gmap;
-import 'package:latlong2/latlong.dart';
 
-import '../client/dashboard_screen.dart';
 import 'organizer_dashboard_screen.dart';
 // ==================== ALUR BUKA BOOTH ====================
 class BoothOnboardingScreen extends StatefulWidget {
-  const BoothOnboardingScreen({super.key});
+  const BoothOnboardingScreen({super.key, this.isDarkMode = false});
+
+  final bool isDarkMode;
 
   @override
   State<BoothOnboardingScreen> createState() => _BoothOnboardingScreenState();
@@ -26,6 +15,12 @@ class BoothOnboardingScreen extends StatefulWidget {
 
 class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
   static const Color _purple = Color(0xFF8050F6);
+  bool get _dark => widget.isDarkMode;
+  Color get _surface => _dark ? const Color(0xFF172235) : Colors.white;
+  Color get _surfaceAlt => _dark ? const Color(0xFF202F45) : const Color(0xFFF8F6FC);
+  Color get _ink => _dark ? const Color(0xFFF1F5F9) : const Color(0xFF21163F);
+  Color get _border => _dark ? const Color(0xFF34445A) : const Color(0xFFE5E0F4);
+  Color get _muted => _dark ? const Color(0xFFB7C3D5) : const Color(0xFF777493);
   static const List<String> _businessTypes = [
     'Makanan',
     'IoT/Pameran',
@@ -99,7 +94,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
 
   Future<void> _submitBooth() async {
     if (_isSubmitting) return;
-    if (!_formKey.currentState!.validate()) return;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
 
     if (_businessType == null || _organizerType == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -171,11 +166,11 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
+        SnackBar(
+          content: const Text(
             'Booth berhasil diajukan! Mengarahkan ke Dashboard Organizer...',
           ),
-          backgroundColor: Color(0xFF16A34A),
+          backgroundColor: const Color(0xFF16A34A),
         ),
       );
 
@@ -222,21 +217,26 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final dark = _dark;
+    final page = dark ? const Color(0xFF0B1220) : const Color(0xFFF8F6FF);
+    final surface = dark ? const Color(0xFF172235) : Colors.white;
+    final ink = dark ? const Color(0xFFF1F5F9) : const Color(0xFF21163F);
+    final border = dark ? const Color(0xFF34445A) : const Color(0xFFE5E0F4);
     return Scaffold(
-      backgroundColor: const Color(0xFFF8F6FF),
+      backgroundColor: page,
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: const Color(0xFF21163F),
+        backgroundColor: surface,
+        foregroundColor: ink,
         elevation: 0,
         scrolledUnderElevation: 0,
         // Geser judul sedikit mendekati tombol panah.
         titleSpacing: 0,
-        title: const Text(
+        title: Text(
           'Buka Booth Anda',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w700,
-            color: Color(0xFF21163F),
+            color: ink,
           ),
         ),
         // Geser tombol kembali sedikit ke kanan, tanpa membuat jarak judul terlalu jauh.
@@ -246,9 +246,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
             width: 38,
             height: 38,
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: surface,
               shape: BoxShape.circle,
-              border: Border.all(color: const Color(0xFFE5E0F4), width: 1.1),
+              border: Border.all(color: border, width: 1.1),
             ),
             alignment: Alignment.center,
             child: IconButton(
@@ -282,7 +282,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                           margin: EdgeInsets.only(right: index == 2 ? 0 : 8),
                           height: 5,
                           decoration: BoxDecoration(
-                            color: active ? _purple : const Color(0xFFE4DDF8),
+                            color: active ? _purple : (_dark ? const Color(0xFF34445A) : const Color(0xFFE4DDF8)),
                             borderRadius: BorderRadius.circular(20),
                           ),
                         ),
@@ -318,9 +318,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFFF5F0FF),
+        color: _dark ? const Color(0xFF202F45) : const Color(0xFFF5F0FF),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE9E0FF)),
+        border: Border.all(color: _border),
       ),
       child: Column(
         children: [
@@ -352,10 +352,12 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                   height: 94,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xFFE9DEFF), Color(0xFFD2BEFF)],
+                      colors: _dark
+                          ? [Color(0xFF49356F), Color(0xFF302442)]
+                          : [Color(0xFFE9DEFF), Color(0xFFD2BEFF)],
                     ),
                   ),
                   child: Icon(icon, size: 54, color: _purple),
@@ -367,7 +369,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: _dark ? const Color(0xFF26364D) : Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         boxShadow: const [
                           BoxShadow(
@@ -391,7 +393,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: _dark ? const Color(0xFF26364D) : Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         boxShadow: const [
                           BoxShadow(
@@ -415,7 +417,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: _dark ? const Color(0xFF26364D) : Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         boxShadow: const [
                           BoxShadow(
@@ -439,7 +441,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: _dark ? const Color(0xFF26364D) : Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         boxShadow: const [
                           BoxShadow(
@@ -463,7 +465,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
           Text(
             label,
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w800,
               color: Color(0xFF55427D),
@@ -489,16 +491,16 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
       curve: Curves.easeOutCubic,
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: _dark ? const Color(0xFF26364D) : Colors.white,
         borderRadius: BorderRadius.circular(17),
         border: Border.all(
-          color: isExpanded ? const Color(0xFFD7C7FF) : const Color(0xFFE9E3F7),
+          color: _dark ? const Color(0xFF26364D) : (isExpanded ? const Color(0xFFD7C7FF) : const Color(0xFFE9E3F7)),
           width: isExpanded ? 1.3 : 1,
         ),
         boxShadow: [
           BoxShadow(
             color: const Color(0xFF6F4BC3)
-                .withOpacity(isExpanded ? 0.08 : 0.025),
+                .withValues(alpha: isExpanded ? 0.08 : 0.025),
             blurRadius: isExpanded ? 18 : 8,
             offset: const Offset(0, 4),
           ),
@@ -521,8 +523,8 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     }
                   });
                 },
-                splashColor: const Color(0xFF8050F6).withOpacity(0.08),
-                highlightColor: const Color(0xFF8050F6).withOpacity(0.035),
+                splashColor: const Color(0xFF8050F6).withValues(alpha: 0.08),
+                highlightColor: const Color(0xFF8050F6).withValues(alpha: 0.035),
                 child: Padding(
                   padding: const EdgeInsets.all(15),
                   child: Row(
@@ -532,13 +534,13 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                         width: 34,
                         height: 34,
                         alignment: Alignment.center,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFF0E9FF),
+                        decoration: BoxDecoration(
+                          color: _dark ? const Color(0xFF302442) : const Color(0xFFF0E9FF),
                           shape: BoxShape.circle,
                         ),
                         child: Text(
                           '$number',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _purple,
                             fontWeight: FontWeight.w900,
                             fontSize: 15,
@@ -552,19 +554,19 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                           children: [
                             Text(
                               title,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
-                                color: Color(0xFF20183F),
+                                color: _ink,
                               ),
                             ),
                             const SizedBox(height: 5),
                             Text(
                               description,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12.5,
                                 height: 1.5,
-                                color: Color(0xFF777493),
+                                color: _muted,
                               ),
                               maxLines: isExpanded ? null : 2,
                               overflow: isExpanded
@@ -585,7 +587,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                           decoration: BoxDecoration(
                             color: isExpanded
                                 ? const Color(0xFFF0E9FF)
-                                : const Color(0xFFF8F6FC),
+                                : (_dark ? const Color(0xFF202F45) : const Color(0xFFF8F6FC)),
                             shape: BoxShape.circle,
                           ),
                           child: const Icon(
@@ -631,10 +633,10 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                                   Expanded(
                                     child: Text(
                                       tip,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 12.5,
                                         height: 1.45,
-                                        color: Color(0xFF5E5878),
+                                        color: _muted,
                                       ),
                                     ),
                                   ),
@@ -670,7 +672,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
               maxHeight: MediaQuery.sizeOf(context).height * 0.72,
             ),
             decoration: BoxDecoration(
-              color: const Color(0xFFF9F8FD),
+              color: _surfaceAlt,
               borderRadius: BorderRadius.circular(24),
               boxShadow: const [
                 BoxShadow(
@@ -688,7 +690,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                   width: 36,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFD8D4E2),
+                    color: _dark ? const Color(0xFF34445A) : const Color(0xFFD8D4E2),
                     borderRadius: BorderRadius.circular(20),
                   ),
                 ),
@@ -699,10 +701,10 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                       Expanded(
                         child: Text(
                           title,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF21163F),
+                            color: _ink,
                           ),
                         ),
                       ),
@@ -713,7 +715,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                         ),
                         minimumSize: Size.zero,
                         onPressed: () => Navigator.of(popupContext).pop(),
-                        child: const Text(
+                        child: Text(
                           'Tutup',
                           style: TextStyle(
                             color: _purple,
@@ -725,13 +727,13 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     ],
                   ),
                 ),
-                const Divider(height: 1, color: Color(0xFFEAE6F2)),
+                Divider(height: 1, color: _border),
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                     itemCount: options.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 5),
+                    separatorBuilder: (_, _) => const SizedBox(height: 5),
                     itemBuilder: (context, index) {
                       final option = options[index];
                       final selected = option == selectedValue;
@@ -766,7 +768,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                                     style: TextStyle(
                                       fontSize: 13.5,
                                       height: 1.3,
-                                      color: const Color(0xFF292142),
+                                      color: _ink,
                                       fontWeight: selected
                                           ? FontWeight.w700
                                           : FontWeight.w500,
@@ -801,24 +803,24 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text(
+          Text(
             'Panduan Membuka Booth',
             textAlign: TextAlign.left,
             style: TextStyle(
               fontSize: 25,
               height: 1.2,
               fontWeight: FontWeight.w900,
-              color: Color(0xFF17133A),
+              color: _ink,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Ikuti panduan berikut untuk mulai berjualan, memamerkan karya, atau memperkenalkan kegiatan UKM di VocaTechXpo. Baca setiap tahap sebelum melanjutkan.',
             textAlign: TextAlign.left,
             style: TextStyle(
               fontSize: 14,
               height: 1.6,
-              color: Color(0xFF777493),
+              color: _muted,
             ),
           ),
           const SizedBox(height: 20),
@@ -903,9 +905,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
             margin: const EdgeInsets.only(bottom: 18),
             padding: const EdgeInsets.all(15),
             decoration: BoxDecoration(
-              color: const Color(0xFFF3EEFF),
+              color: _dark ? const Color(0xFF202F45) : const Color(0xFFF3EEFF),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE5DAFF)),
+              border: Border.all(color: _border),
             ),
             child: const Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -930,7 +932,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
             child: FilledButton.icon(
               onPressed: () => _goToStep(1),
               icon: const Icon(Icons.arrow_forward_rounded),
-              label: const Text(
+              label: Text(
                 'Lanjut ke Persyaratan',
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
               ),
@@ -963,27 +965,27 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
         children: [
           const Icon(Icons.fact_check_rounded, color: _purple, size: 64),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'Persyaratan Buka Booth',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 23,
               fontWeight: FontWeight.w900,
-              color: Color(0xFF17133A),
+              color: _ink,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Harap baca dan pahami ketentuan berikut sebelum melanjutkan.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Color(0xFF777493), height: 1.4),
+            style: TextStyle(color: _muted, height: 1.4),
           ),
           const SizedBox(height: 20),
           Container(
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: _surface,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFFEAE4FF)),
+              border: Border.all(color: _border),
             ),
             child: Column(
               children: terms
@@ -995,8 +997,8 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                       decoration: BoxDecoration(
                         border: entry.key == terms.length - 1
                             ? null
-                            : const Border(
-                                bottom: BorderSide(color: Color(0xFFF0EDFA)),
+                            : Border(
+                                bottom: BorderSide(color: _border),
                               ),
                       ),
                       child: Row(
@@ -1006,13 +1008,13 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                             width: 32,
                             height: 32,
                             alignment: Alignment.center,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFF0E9FF),
+                            decoration: BoxDecoration(
+                              color: _dark ? const Color(0xFF302442) : const Color(0xFFF0E9FF),
                               shape: BoxShape.circle,
                             ),
                             child: Text(
                               '${entry.key + 1}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: _purple,
                                 fontWeight: FontWeight.w900,
                               ),
@@ -1022,9 +1024,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                           Expanded(
                             child: Text(
                               entry.value,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 height: 1.45,
-                                color: Color(0xFF55516F),
+                                color: _muted,
                                 fontSize: 13,
                               ),
                             ),
@@ -1040,10 +1042,10 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: _surface,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: _agreed ? _purple : const Color(0xFFE4DDF8),
+                color: _agreed ? _purple : _border,
               ),
             ),
             child: CheckboxListTile(
@@ -1052,13 +1054,13 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
               activeColor: _purple,
               value: _agreed,
               onChanged: (value) => setState(() => _agreed = value ?? false),
-              title: const Text(
+              title: Text(
                 'Saya menyetujui semua persyaratan yang telah ditentukan.',
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.4,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFF282142),
+                  color: _ink,
                 ),
               ),
             ),
@@ -1088,20 +1090,20 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
               size: 58,
             ),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               'Lengkapi Informasi Booth',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 23,
                 fontWeight: FontWeight.w900,
-                color: Color(0xFF17133A),
+                color: _ink,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'Isi informasi berikut untuk mulai mengajukan booth Anda.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Color(0xFF777493), height: 1.4),
+              style: TextStyle(color: _muted, height: 1.4),
             ),
             const SizedBox(height: 22),
             _fieldLabel('Nama Event / Usaha'),
@@ -1156,7 +1158,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                           fontSize: 13,
                           color: _businessType == null
                               ? const Color(0xFFAAA5C2)
-                              : const Color(0xFF292142),
+                              : _ink,
                         ),
                       ),
                     ),
@@ -1204,7 +1206,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                       fontSize: 13,
                       color: _organizerType == null
                           ? const Color(0xFFAAA5C2)
-                          : const Color(0xFF292142),
+                          : _ink,
                     ),
                   ),
                 ),
@@ -1222,8 +1224,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
               validator: (value) {
                 final phone = value?.trim() ?? '';
                 if (phone.isEmpty) return 'Nomor admin wajib diisi.';
-                if (phone.replaceAll(RegExp(r'[^0-9+]'), '').length < 9)
+                if (phone.replaceAll(RegExp(r'[^0-9+]'), '').length < 9) {
                   return 'Masukkan nomor WhatsApp yang valid.';
+                }
                 return null;
               },
             ),
@@ -1241,8 +1244,9 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                 final username = value?.trim() ?? '';
                 if (username.isEmpty) return 'Username organizer wajib diisi.';
                 if (username.length < 3) return 'Username minimal 3 karakter.';
-                if (username.contains(' '))
+                if (username.contains(' ')) {
                   return 'Username tidak boleh mengandung spasi.';
+                }
                 return null;
               },
             ),
@@ -1298,7 +1302,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
                     : const Icon(Icons.storefront_rounded),
                 label: Text(
                   _isSubmitting ? 'Menyimpan...' : 'Buka Booth',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
                   ),
@@ -1313,7 +1317,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               'Pastikan semua informasi benar sebelum melanjutkan.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: Color(0xFF88839F)),
@@ -1328,10 +1332,10 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
     padding: const EdgeInsets.only(bottom: 7),
     child: Text(
       label,
-      style: const TextStyle(
+      style: TextStyle(
         fontWeight: FontWeight.w800,
         fontSize: 13,
-        color: Color(0xFF21183F),
+        color: _ink,
       ),
     ),
   );
@@ -1339,29 +1343,29 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
   InputDecoration _inputDecoration(String hint, IconData icon) =>
       InputDecoration(
         hintText: hint,
-        hintStyle: const TextStyle(color: Color(0xFFAAA5C2), fontSize: 13),
+        hintStyle: TextStyle(color: _muted, fontSize: 13),
         prefixIcon: Icon(icon, color: _purple, size: 20),
         filled: true,
-        fillColor: Colors.white,
+        fillColor: _surface,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
           vertical: 15,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Color(0xFFE4DDF8)),
+          borderSide: BorderSide(color: _border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Color(0xFFE4DDF8)),
+          borderSide: BorderSide(color: _border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: _purple, width: 1.5),
+          borderSide: BorderSide(color: _purple, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Colors.redAccent),
+          borderSide: BorderSide(color: Colors.redAccent),
         ),
       );
 
@@ -1373,7 +1377,7 @@ class _BoothOnboardingScreenState extends State<BoothOnboardingScreen> {
           icon: Icon(icon),
           label: Text(
             label,
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           style: FilledButton.styleFrom(
             backgroundColor: _purple,

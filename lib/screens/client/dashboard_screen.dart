@@ -1,23 +1,23 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:math';
 import 'dart:ui';
 import 'dart:ui' as ui;
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
-import 'package:google_maps_flutter/google_maps_flutter.dart' as gmap;
 
-import '../../widgets/starry_sky.dart';
 import '../../widgets/realistic_tree_3d_painter.dart';
-import '../shared/shared_messages_screen.dart';
+import '../shared/chat_rooms_screen.dart';
 import '../organizer/booth_onboarding_screen.dart';
 import '../auth/login_screen.dart';
+import 'rating_reviews_screen.dart';
+import '../../services/booking_service.dart';
+import '../../services/profile_media_service.dart';
+import '../../config/app_appearance.dart';
+import '../../widgets/notification_bell.dart';
+import '../shared/notifications_screen.dart';
+import 'client_orders_screen.dart';
+import 'booking_payment_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -35,7 +35,12 @@ class _DashboardScreenState extends State<DashboardScreen>
   bool _hasUnreadMessages = true;
   bool _isDarkMode = false;
   int _membershipTab = 0;
-  String _selectedFont = 'ppins';
+  String _selectedFont = 'Poppins';
+  String _profileName = 'Pengguna Voca-TechXpo';
+  String _profileEmail = '';
+  String? _profileAvatarUrl;
+  bool _uploadingProfileAvatar = false;
+  final ProfileMediaService _profileMediaService = ProfileMediaService();
 
   late final AnimationController _shimmerController = AnimationController(
     duration: const Duration(seconds: 2),
@@ -76,7 +81,10 @@ class _DashboardScreenState extends State<DashboardScreen>
   List<Map<String, dynamic>> _uploadedEvents = [];
   Map<String, dynamic>? _selectedClientEvent;
   String? _selectedClientLayoutItem;
-  gmap.MapType _clientEventMapType = gmap.MapType.normal;
+  final BookingService _bookingService = BookingService();
+  Set<String> _bookedClientItems = <String>{};
+  Set<String> _pendingClientItems = <String>{};
+  RealtimeChannel? _bookingChannel;
 
   List<Map<String, dynamic>> get _filteredUploadedEvents {
     final section = _selectedTabFilter == 0 ? 'unggulan' : 'ukm_startup';
@@ -172,6 +180,9 @@ class _DashboardScreenState extends State<DashboardScreen>
   @override
   void initState() {
     super.initState();
+    _isDarkMode = AppAppearance.isDarkMode.value;
+    _selectedFont = AppAppearance.fontFamily.value;
+    _loadClientProfile();
     _loadPromotionsFromSupabase();
     _loadUploadedEvents();
     _loadHeroBanners();
@@ -182,6 +193,18 @@ class _DashboardScreenState extends State<DashboardScreen>
           schema: 'public',
           table: 'booth_events',
           callback: (_) => _loadUploadedEvents(),
+        )
+        .subscribe();
+    _bookingChannel = Supabase.instance.client
+        .channel('client-event-bookings-live')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'event_bookings',
+          callback: (_) {
+            final eventId = _selectedClientEvent?['id']?.toString();
+            if (eventId != null) _loadClientBookingPositions(eventId);
+          },
         )
         .subscribe();
     _heroBannerChannel = Supabase.instance.client
@@ -215,6 +238,84 @@ class _DashboardScreenState extends State<DashboardScreen>
         );
       }
     });
+  }
+
+  Future<void> _loadClientProfile() async {
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    var name = (user.userMetadata?['username'] ??
+            user.userMetadata?['full_name'] ??
+            user.email?.split('@').first ??
+            'Pengguna Voca-TechXpo')
+        .toString();
+    var email = user.email ?? '';
+    String? avatar = user.userMetadata?['avatar_url']?.toString();
+    try {
+      final row = await Supabase.instance.client
+          .from('profiles')
+          .select('username,email,avatar_url')
+          .eq('id', user.id)
+          .maybeSingle();
+      if (row != null) {
+        final dbName = (row['username'] ?? '').toString().trim();
+        final dbEmail = (row['email'] ?? '').toString().trim();
+        final dbAvatar = (row['avatar_url'] ?? '').toString().trim();
+        if (dbName.isNotEmpty) name = dbName;
+        if (dbEmail.isNotEmpty) email = dbEmail;
+        if (dbAvatar.isNotEmpty) avatar = dbAvatar;
+      }
+    } catch (error) {
+      debugPrint('Gagal memuat profil Client: $error');
+    }
+    if (!mounted) return;
+    setState(() {
+      _profileName = name;
+      _profileEmail = email;
+      _profileAvatarUrl = avatar;
+    });
+  }
+
+  Future<void> _pickAndUploadClientAvatar() async {
+    if (_uploadingProfileAvatar) return;
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) return;
+    try {
+      // file_picker v12+ memakai API statis FilePicker.pickFile().
+      final file = await FilePicker.pickFile(type: FileType.image);
+      if (file == null) return;
+
+      final fileLength = await file.length();
+      if (fileLength == null || fileLength <= 0) {
+        throw Exception('Gambar tidak dapat dibaca. Pilih file lain.');
+      }
+      if (fileLength > 5 * 1024 * 1024) {
+        throw Exception('Ukuran foto maksimal 5 MB.');
+      }
+
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        throw Exception('Gambar kosong atau gagal dibaca.');
+      }
+      setState(() => _uploadingProfileAvatar = true);
+      final url = await _profileMediaService.uploadAvatar(
+        userId: user.id,
+        bytes: bytes,
+        fileName: file.name,
+      );
+      if (!mounted) return;
+      setState(() => _profileAvatarUrl = url);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto profil berhasil diperbarui.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengunggah foto profil: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploadingProfileAvatar = false);
+    }
   }
 
   Future<void> _loadPromotionsFromSupabase() async {
@@ -260,6 +361,10 @@ class _DashboardScreenState extends State<DashboardScreen>
     if (eventChannel != null) {
       Supabase.instance.client.removeChannel(eventChannel);
     }
+    final bookingChannel = _bookingChannel;
+    if (bookingChannel != null) {
+      Supabase.instance.client.removeChannel(bookingChannel);
+    }
     final heroBannerChannel = _heroBannerChannel;
     if (heroBannerChannel != null) {
       Supabase.instance.client.removeChannel(heroBannerChannel);
@@ -279,6 +384,34 @@ class _DashboardScreenState extends State<DashboardScreen>
         (route) => false,
       );
     }
+  }
+
+  void _openNotifications() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NotificationCenterScreen(
+          isOrganizer: false,
+          isDarkMode: _isDarkMode,
+          onNotificationSelected: _handleNotificationSelected,
+        ),
+      ),
+    );
+  }
+
+  void _handleNotificationSelected(Map<String, dynamic> notification) {
+    final type = (notification['notification_type'] ?? '').toString();
+    final int targetIndex;
+    if (type.startsWith('chat_')) {
+      targetIndex = 2;
+    } else if (type.startsWith('booking_') || type == 'payment_status') {
+      targetIndex = 4;
+    } else if (type.startsWith('review_')) {
+      targetIndex = 97;
+    } else {
+      targetIndex = 0;
+    }
+    if (!mounted) return;
+    setState(() => _currentIndex = targetIndex);
   }
 
   @override
@@ -376,6 +509,8 @@ class _DashboardScreenState extends State<DashboardScreen>
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  NotificationBell(onPressed: _openNotifications, isDarkMode: _isDarkMode),
                   const SizedBox(width: 10),
                   if (isDesktop) ...[
                     GestureDetector(
@@ -383,6 +518,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                         setState(() {
                           _isDarkMode = !_isDarkMode;
                         });
+                        AppAppearance.setDarkMode(_isDarkMode);
                       },
                       child: Container(
                         padding: const EdgeInsets.all(8),
@@ -454,16 +590,11 @@ class _DashboardScreenState extends State<DashboardScreen>
       case 1:
         return _buildProfileContent(context);
       case 2:
-        return SharedMessagesScreen(
-          isOrganizer: false,
-          onBack: () {
-            setState(() => _currentIndex = 0);
-          },
-        );
       case 3:
-        return SharedMessagesScreen(
+        return ChatRoomsScreen(
           isOrganizer: false,
           onBack: () {
+            if (!mounted) return;
             setState(() => _currentIndex = 0);
           },
         );
@@ -471,6 +602,8 @@ class _DashboardScreenState extends State<DashboardScreen>
         return _buildClientOrdersPage();
       case 5:
         return _buildClientEventDetailPage();
+      case 97:
+        return _buildClientRatingPage();
       default:
         return _buildHomeContent(MediaQuery.sizeOf(context).width > 900);
     }
@@ -513,7 +646,12 @@ class _DashboardScreenState extends State<DashboardScreen>
             isMobile,
           ),
           const SizedBox(height: 8),
-          _buildDrawerItem(97, Icons.star_border_rounded, 'Rating', isMobile),
+          _buildDrawerItem(
+            97,
+            Icons.star_border_rounded,
+            'Rating & Ulasan',
+            isMobile,
+          ),
           const SizedBox(height: 24),
           Divider(color: Colors.white.withOpacity(0.2), thickness: 1),
           const SizedBox(height: 16),
@@ -580,7 +718,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           _handleLogout(context);
           return;
         }
-        if (index >= 0 && index <= 4) {
+        if ((index >= 0 && index <= 4) || index == 97) {
           setState(() {
             _currentIndex = index;
             if (index == 2) {
@@ -592,11 +730,23 @@ class _DashboardScreenState extends State<DashboardScreen>
           Navigator.pop(context);
         }
       },
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeInOut,
+        width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
           color: isSelected ? Colors.white : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.08),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : const [],
         ),
         child: Row(
           children: [
@@ -857,6 +1007,134 @@ class _DashboardScreenState extends State<DashboardScreen>
       _selectedClientLayoutItem = available.isNotEmpty ? '$prefix${available.first.replaceAll(RegExp(r'[^0-9]'), '')}' : null;
       _currentIndex = 5;
     });
+    _loadClientBookingPositions((event['id'] ?? '').toString());
+  }
+
+  Future<void> _loadClientBookingPositions(String eventId) async {
+    try {
+      final rows = await _bookingService.fetchEventBookingPositions(eventId);
+      final approved = <String>{};
+      final pending = <String>{};
+      for (final row in rows) {
+        final code = (row['item_code'] ?? '').toString();
+        final status = (row['booking_status'] ?? '').toString();
+        if (code.isEmpty) continue;
+        if (status == 'approved') approved.add(code);
+        if (status == 'pending') pending.add(code);
+      }
+      if (!mounted) return;
+      setState(() {
+        _bookedClientItems = approved;
+        _pendingClientItems = pending;
+        if (_selectedClientLayoutItem != null &&
+            (_bookedClientItems.contains(_selectedClientLayoutItem) ||
+             _pendingClientItems.contains(_selectedClientLayoutItem))) {
+          _selectedClientLayoutItem = null;
+        }
+      });
+    } catch (e) {
+      debugPrint('Gagal memuat status posisi tenant: $e');
+    }
+  }
+
+  Future<void> _submitClientBooking() async {
+    final event = _selectedClientEvent;
+    final itemCode = _selectedClientLayoutItem;
+    if (event == null || itemCode == null) return;
+    final eventId = (event['id'] ?? '').toString();
+    final organizerId = (event['owner_id'] ?? '').toString();
+    if (eventId.isEmpty || organizerId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Data event atau organizer tidak lengkap.')),
+      );
+      return;
+    }
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Silakan login terlebih dahulu.')),
+      );
+      return;
+    }
+    final metadata = user.userMetadata ?? <String, dynamic>{};
+    String clientName = (metadata['full_name'] ?? metadata['name'] ??
+        user.email?.split('@').first ?? 'Client').toString();
+    try {
+      final profile = await Supabase.instance.client.from('profiles')
+          .select('username').eq('id', user.id).maybeSingle();
+      clientName = (profile?['username'] ?? clientName).toString();
+    } catch (_) {}
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Konfirmasi posisi $itemCode'),
+        content: Text(
+          'Kamu akan memesan posisi $itemCode untuk event '
+          '${event['event_name'] ?? 'Voca-TechXpo'}. '
+          'Setelah pesanan dibuat, lanjutkan ke halaman pembayaran DANA.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Periksa lagi'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF581C87),
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Konfirmasi Pesanan'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      final rawPrice = (event['price'] ?? '0').toString();
+      final amount = int.tryParse(
+            rawPrice.replaceAll(RegExp(r'[^0-9]'), ''),
+          ) ?? 0;
+      final booking = await _bookingService.createBooking(
+        eventId: eventId,
+        organizerId: organizerId,
+        itemCode: itemCode,
+        itemType: itemCode.startsWith('K') ? 'seat' : 'booth',
+        amount: amount,
+        clientName: clientName,
+        clientEmail: user.email,
+        paymentMethod: 'DANA',
+        paymentNote: 'Menunggu pembayaran melalui kanal resmi DANA.',
+      );
+      if (!mounted) return;
+      setState(() => _selectedClientLayoutItem = null);
+      await _loadClientBookingPositions(eventId);
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => BookingPaymentScreen(
+            booking: booking,
+            event: event,
+            isDarkMode: _isDarkMode,
+            onViewOrders: () {
+              Navigator.pop(context);
+              if (mounted) setState(() => _currentIndex = 4);
+            },
+          ),
+        ),
+      );
+      if (mounted) {
+        await _loadClientBookingPositions(eventId);
+        setState(() => _currentIndex = 4);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Pemesanan gagal: $e')),
+        );
+      }
+      await _loadClientBookingPositions(eventId);
+    }
   }
 
   String _clientMoneyLabel(dynamic raw) {
@@ -874,233 +1152,167 @@ class _DashboardScreenState extends State<DashboardScreen>
     return 'Rp$formatted';
   }
 
-  Widget _buildClientEventDetailPage() {
-    final event = _selectedClientEvent;
-    if (event == null) return _buildHomeContent(MediaQuery.sizeOf(context).width > 900);
+  bool _clientIsSeatCategory(String category) {
+    final normalized = category.trim().toLowerCase();
+    return normalized == 'musik' ||
+        normalized == 'teater' ||
+        normalized == 'seminar';
+  }
 
-    final configRaw = event['layout_config'];
-    final config = configRaw is Map
-        ? Map<String, dynamic>.from(configRaw)
-        : <String, dynamic>{};
-    final layoutType = (config['layout_type'] ?? 'booth').toString();
-    final itemLabel = (config['item_label'] ?? (layoutType == 'seating' ? 'seat' : 'booth')).toString();
-    final count = int.tryParse((config['item_count'] ?? event['booth_count'] ?? 0).toString()) ?? 0;
-    final available = config['available_items'] is List
-        ? (config['available_items'] as List).map((e) => e.toString()).toSet()
-        : <String>{};
-    final location = (event['location'] ?? '').toString().trim();
-    final eventName = (event['event_name'] ?? 'Event Voca TechXpo').toString();
-    final price = _clientMoneyLabel(event['price']);
-    final isSeating = layoutType == 'seating';
+  Set<int> _clientAvailableNumbers(dynamic rawItems) {
+    if (rawItems is! List) return <int>{};
+    return rawItems
+        .map((item) {
+          final digits = item.toString().replaceAll(RegExp(r'[^0-9]'), '');
+          return int.tryParse(digits);
+        })
+        .whereType<int>()
+        .toSet();
+  }
 
-    return Container(
-      color: _isDarkMode ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Row(children: [
-            IconButton(
-              onPressed: () => setState(() => _currentIndex = 0),
-              icon: Icon(Icons.arrow_back_rounded, color: _isDarkMode ? Colors.white : const Color(0xFF581C87)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: Text('Detail Event', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: _isDarkMode ? Colors.white : const Color(0xFF2E1065)))),
-          ]),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Image.network(
-                (event['poster_url'] ?? '').toString(),
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => const ColoredBox(color: Color(0xFFEDE5FA), child: Center(child: Icon(Icons.image_not_supported_outlined, size: 42, color: Color(0xFF8050F6)))),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(eventName, style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800, color: _isDarkMode ? Colors.white : const Color(0xFF24143F))),
-          const SizedBox(height: 12),
-          _clientInfoTile(Icons.category_outlined, 'Kategori', (event['category'] ?? '-').toString()),
-          _clientInfoTile(Icons.calendar_month_outlined, 'Tanggal', (event['event_date'] ?? '-').toString()),
-          _clientInfoTile(Icons.location_on_outlined, 'Lokasi', location.isEmpty ? 'Lokasi belum dicantumkan organizer' : location),
-          _clientInfoTile(Icons.payments_outlined, 'Harga sewa', price),
-          if ((event['description'] ?? '').toString().trim().isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text(event['description'].toString(), style: TextStyle(color: _isDarkMode ? Colors.white70 : Colors.black54, height: 1.5))),
-          const SizedBox(height: 22),
-          Text(isSeating ? 'Pilih Kursi' : 'Pilih Booth', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: _isDarkMode ? Colors.white : const Color(0xFF2E1065))),
-          const SizedBox(height: 6),
-          Text('Denah dan nomor mengikuti konfigurasi yang dibuat organizer.', style: TextStyle(fontSize: 12, color: _isDarkMode ? Colors.white60 : Colors.black54)),
-          const SizedBox(height: 14),
-          if (count <= 0)
-            _clientEmptyCard('Denah belum tersedia', 'Organizer belum mengatur jumlah booth atau kursi untuk event ini.')
-          else
+  Widget _clientBoothTile(
+    int number,
+    int count,
+    Set<int> availableItems,
+    String? selectedItem,
+  ) {
+    if (number > count) return const SizedBox.shrink();
+    final itemId = 'B$number';
+    final isBooked = _bookedClientItems.contains(itemId);
+    final isPending = _pendingClientItems.contains(itemId);
+    final isAvailable = availableItems.contains(number) && !isBooked && !isPending;
+    final isSelected = selectedItem == itemId;
+    final base = isBooked
+        ? Colors.black
+        : isPending
+            ? const Color(0xFFD97706)
+            : isAvailable
+                ? const Color(0xFF7C3AED)
+                : const Color(0xFF9CA3AF);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(7),
+      onTap: isAvailable
+          ? () => setState(() => _selectedClientLayoutItem = itemId)
+          : null,
+      child: SizedBox(
+        width: 47,
+        height: 54,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Container(
-              padding: const EdgeInsets.all(14),
+              height: 8,
               decoration: BoxDecoration(
-                color: _isDarkMode ? const Color(0xFF1E293B) : const Color(0xFFF8F5FF),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0x338B5CF6)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    isSeating ? 'Denah Kursi Event' : 'Denah Booth Event',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: _isDarkMode ? Colors.white : const Color(0xFF35245D),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Tampilan denah mengikuti susunan yang dibuat organizer. Pilih area yang masih tersedia.',
-                    style: TextStyle(fontSize: 11, height: 1.4,
-                      color: _isDarkMode ? Colors.white60 : const Color(0xFF777493)),
-                  ),
-                  const SizedBox(height: 12),
-                  if (isSeating)
-                    _buildClientSeatMap(count, available, itemLabel)
-                  else
-                    _buildClientBoothMap(count, available, itemLabel),
-                  const SizedBox(height: 12),
-                  Wrap(spacing: 12, runSpacing: 8, children: [
-                    _clientLegend(const Color(0xFFEDE4FF), 'Tersedia'),
-                    _clientLegend(const Color(0xFF7C3AED), 'Pilihan kamu'),
-                    _clientLegend(const Color(0xFFE5E7EB), 'Ditutup organizer'),
-                  ]),
-                ],
+                gradient: LinearGradient(
+                  colors: [base.withValues(alpha: .65), base],
+                ),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(4),
+                ),
               ),
             ),
-          const SizedBox(height: 18),
-          _buildClientEventLocationMap(event, location),
-          const SizedBox(height: 18),
-          SizedBox(height: 50, child: ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6D28D9), foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-            onPressed: _selectedClientLayoutItem == null ? null : () {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Denah sudah ditampilkan. Integrasi checkout perlu tabel booking dan pembayaran terlebih dahulu.')));
-            },
-            child: Text(_selectedClientLayoutItem == null ? 'Pilih booth/kursi tersedia' : 'Lanjutkan dengan $_selectedClientLayoutItem'),
-          )),
-        ],
+            Expanded(
+              child: Container(
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isBooked
+                        ? const [Color(0xFF111111), Color(0xFF000000)]
+                        : isPending
+                            ? const [Color(0xFFFFE7B3), Color(0xFFFBBF24)]
+                            : isAvailable
+                                ? const [Color(0xFFEDE4FF), Color(0xFFC4B5FD)]
+                                : const [Color(0xFFE5E7EB), Color(0xFFCBD5E1)],
+                  ),
+                  border: Border.all(
+                    color: isSelected
+                        ? const Color(0xFF4C1D95)
+                        : base,
+                    width: isSelected ? 2.2 : 1.2,
+                  ),
+                  borderRadius: const BorderRadius.vertical(
+                    bottom: Radius.circular(4),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: .18),
+                      blurRadius: 3,
+                      offset: const Offset(2, 3),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.storefront_rounded,
+                      size: 16,
+                      color: isBooked ? Colors.white : isPending
+                          ? const Color(0xFF92400E)
+                          : isAvailable ? const Color(0xFF581C87) : const Color(0xFF6B7280),
+                    ),
+                    Text(
+                      itemId,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        color: isBooked ? Colors.white : isPending
+                            ? const Color(0xFF92400E)
+                            : isAvailable ? const Color(0xFF581C87) : const Color(0xFF6B7280),
+                      ),
+                    ),
+                    if (isSelected)
+                      const Icon(
+                        Icons.check_circle,
+                        size: 10,
+                        color: Color(0xFF4C1D95),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
+  Widget _clientLivingTree({double size = 28}) {
+    return SizedBox(
+      width: size + 22,
+      height: size * 1.48,
+      child: CustomPaint(
+        painter: RealisticTree3DPainter(),
+        isComplex: true,
+        willChange: false,
+      ),
+    );
+  }
 
-  // Denah booth client memakai susunan, ukuran, dan dekorasi yang sama
-  // dengan denah 3D pada halaman Organizer. Interaksi pilih booth tetap khusus client.
-  Widget _buildClientBoothMap(int count, Set<String> available, String itemLabel) {
-    Widget booth(int number) {
-      if (number > count) return const SizedBox.shrink();
-
-      final id = '${itemLabel == 'seat' ? 'K' : 'B'}$number';
-      final isOpen = available.contains(id) || available.contains('$number');
-      final isSelected = _selectedClientLayoutItem == id;
-      final base = isSelected
-          ? const Color(0xFF6D28D9)
-          : (isOpen ? const Color(0xFF7C3AED) : const Color(0xFF9CA3AF));
-
-      return InkWell(
-        borderRadius: BorderRadius.circular(7),
-        onTap: isOpen
-            ? () => setState(() => _selectedClientLayoutItem = id)
-            : null,
-        child: SizedBox(
-          width: 47,
-          height: 54,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                height: 8,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [base.withValues(alpha: .65), base],
-                  ),
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(4),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: isSelected
-                          ? const [
-                              Color(0xFF8B5CF6),
-                              Color(0xFF6D28D9),
-                            ]
-                          : (isOpen
-                              ? const [
-                                  Color(0xFFEDE4FF),
-                                  Color(0xFFC4B5FD),
-                                ]
-                              : const [
-                                  Color(0xFFE5E7EB),
-                                  Color(0xFFCBD5E1),
-                                ]),
-                    ),
-                    border: Border.all(
-                      color: base,
-                      width: isSelected ? 2 : 1.2,
-                    ),
-                    borderRadius: const BorderRadius.vertical(
-                      bottom: Radius.circular(4),
-                    ),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x22000000),
-                        blurRadius: 3,
-                        offset: Offset(2, 3),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.storefront_rounded,
-                        size: 16,
-                        color: isSelected
-                            ? Colors.white
-                            : (isOpen
-                                ? const Color(0xFF581C87)
-                                : const Color(0xFF6B7280)),
-                      ),
-                      Text(
-                        id,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          color: isSelected
-                              ? Colors.white
-                              : (isOpen
-                                  ? const Color(0xFF581C87)
-                                  : const Color(0xFF6B7280)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+  Widget _buildClient3DBoothMap(
+    int count,
+    Set<int> availableItems,
+    String? selectedItem,
+  ) {
+    Widget booth(int number) => _clientBoothTile(
+          number,
+          count,
+          availableItems,
+          selectedItem,
+        );
 
     Widget boothRow(List<int> numbers) => Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (final number in numbers)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 3,
+                ),
                 child: booth(number),
               ),
           ],
@@ -1344,18 +1556,16 @@ class _DashboardScreenState extends State<DashboardScreen>
               ],
             ),
           ),
+          const SizedBox(height: 4),
           if (count > 22)
-            Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 5,
-                runSpacing: 5,
-                children: [
-                  for (var number = 23; number <= count; number++)
-                    booth(number),
-                ],
-              ),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (var number = 23; number <= count; number++)
+                  booth(number),
+              ],
             ),
           const SizedBox(height: 4),
           const Text(
@@ -1372,166 +1582,702 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  Widget _clientLivingTree({double size = 28}) {
-    return SizedBox(
-      width: size + 22,
-      height: size * 1.48,
-      child: CustomPaint(
-        painter: _ClientRealisticTree3DPainter(),
-        isComplex: true,
-        willChange: false,
+  Widget _clientSeatTile(
+    int number,
+    Set<int> availableItems,
+    String? selectedItem,
+  ) {
+    final itemId = 'K$number';
+    final isBooked = _bookedClientItems.contains(itemId);
+    final isPending = _pendingClientItems.contains(itemId);
+    final isAvailable = availableItems.contains(number) && !isBooked && !isPending;
+    final isSelected = selectedItem == itemId;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: isAvailable
+          ? () => setState(() => _selectedClientLayoutItem = itemId)
+          : null,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 42),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? const Color(0xFF7C3AED)
+              : isBooked
+                  ? Colors.black
+                  : isPending
+                      ? const Color(0xFFFBBF24)
+                      : isAvailable
+                          ? const Color(0xFFEDE4FF)
+                          : const Color(0xFFE5E7EB),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected
+                ? const Color(0xFF4C1D95)
+                : isBooked
+                    ? Colors.black
+                    : isPending
+                        ? const Color(0xFFD97706)
+                        : isAvailable
+                            ? const Color(0xFF8050F6)
+                            : const Color(0xFF9CA3AF),
+            width: isSelected ? 2 : 1.2,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.event_seat_rounded,
+              size: 16,
+              color: isSelected
+                  ? Colors.white
+                  : isBooked
+                      ? Colors.white
+                      : isPending
+                          ? const Color(0xFF92400E)
+                          : isAvailable ? const Color(0xFF581C87) : const Color(0xFF8A8A95),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              itemId,
+              style: TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w900,
+                color: isSelected
+                    ? Colors.white
+                    : isBooked
+                        ? Colors.white
+                        : isPending
+                            ? const Color(0xFF92400E)
+                            : isAvailable ? const Color(0xFF581C87) : const Color(0xFF777783),
+              ),
+            ),
+            Text(
+              isBooked ? 'Terjual' : isPending ? 'Pending' : isAvailable ? 'Tersedia' : 'Ditutup',
+              style: TextStyle(
+                fontSize: 7,
+                color: isSelected
+                    ? Colors.white70
+                    : isBooked
+                        ? Colors.white
+                        : isPending
+                            ? const Color(0xFF92400E)
+                            : isAvailable ? const Color(0xFF581C87) : const Color(0xFF777783),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildClientSeatMap(int count, Set<String> available, String itemLabel) {
-    Widget seat(int number) {
-      if (number > count) return const SizedBox.shrink();
-      final id = '${itemLabel == 'seat' ? 'K' : 'K'}$number';
-      final isOpen = available.contains(id) || available.contains('$number');
-      final isSelected = _selectedClientLayoutItem == id;
-      final fill = isSelected ? const Color(0xFF7C3AED)
-          : (isOpen ? const Color(0xFFEDE4FF) : const Color(0xFFE5E7EB));
-      return InkWell(
-        onTap: isOpen ? () => setState(() => _selectedClientLayoutItem = id) : null,
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          height: 49,
-          decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: isSelected ? const Color(0xFF581C87)
-              : (isOpen ? const Color(0xFF8B5CF6) : const Color(0xFF9CA3AF)),
-              width: isSelected ? 2 : 1.2)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(Icons.event_seat_rounded, size: 16, color: isSelected ? Colors.white
-              : (isOpen ? const Color(0xFF581C87) : Colors.grey)),
-            Text(id, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900,
-              color: isSelected ? Colors.white : (isOpen ? const Color(0xFF581C87) : Colors.grey.shade700))),
-            Text(isOpen ? 'Tersedia' : 'Ditutup',
-              style: TextStyle(fontSize: 7, color: isSelected ? Colors.white : Colors.grey.shade700)),
-          ]),
+  Widget _buildClientSeatingMap(Set<int> availableItems, String? selectedItem) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: SizedBox(
+        width: 680,
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    children: List.generate(10, (rowIndex) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 7),
+                        child: Row(
+                          children: List.generate(5, (columnIndex) {
+                            final number = rowIndex * 10 + columnIndex + 1;
+                            return Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 2,
+                                ),
+                                child: _clientSeatTile(
+                                  number,
+                                  availableItems,
+                                  selectedItem,
+                                ),
+                              ),
+                            );
+                          }),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                Container(
+                  width: 24,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Column(
+                    children: [
+                      for (var row = 0; row < 10; row++)
+                        Container(
+                          height: 49,
+                          margin: const EdgeInsets.only(bottom: 7),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _isDarkMode
+                                ? const Color(0xFF34445A)
+                                : const Color(0xFFE7DDF8),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Icon(
+                            Icons.more_vert,
+                            size: 13,
+                            color: Color(0xFF581C87),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    children: List.generate(10, (rowIndex) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 7),
+                        child: Row(
+                          children: List.generate(5, (columnIndex) {
+                            final number = rowIndex * 10 + columnIndex + 6;
+                            return Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 2,
+                                ),
+                                child: _clientSeatTile(
+                                  number,
+                                  availableItems,
+                                  selectedItem,
+                                ),
+                              ),
+                            );
+                          }),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Center(
+              child: Text(
+                'LORONG TENGAH',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF581C87),
+                  letterSpacing: 1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClientEventDetailPage() {
+    final event = _selectedClientEvent;
+    if (event == null) {
+      return _buildHomeContent(MediaQuery.sizeOf(context).width > 900);
+    }
+
+    final configRaw = event['layout_config'];
+    final config = configRaw is Map
+        ? Map<String, dynamic>.from(configRaw)
+        : <String, dynamic>{};
+    final category = (event['category'] ?? '').toString();
+    final configuredLayoutType = (config['layout_type'] ?? 'booth').toString();
+    final isSeating = _clientIsSeatCategory(category) ||
+        configuredLayoutType == 'seating';
+    final count = isSeating
+        ? 100
+        : (int.tryParse(
+                  (config['item_count'] ?? event['booth_count'] ?? 20)
+                      .toString(),
+                ) ??
+                20)
+            .clamp(1, 200)
+            .toInt();
+    final availableItems = _clientAvailableNumbers(config['available_items']);
+    final location = (event['location'] ?? '').toString().trim();
+    final eventName = (event['event_name'] ?? 'Event Voca TechXpo').toString();
+    final price = _clientMoneyLabel(event['price']);
+    final selectedItem = _selectedClientLayoutItem;
+    final posterUrl = (event['poster_url'] ?? '').toString();
+    final eventDate = (event['event_date'] ?? '-').toString();
+    final description = (event['description'] ?? '').toString().trim();
+    final surface = _isDarkMode
+        ? const Color(0xCC1E293B)
+        : const Color(0xDDFBFAFF);
+    final foreground = _isDarkMode
+        ? Colors.white
+        : const Color(0xFF24143F);
+    final muted = _isDarkMode ? Colors.white70 : const Color(0xFF716783);
+
+    Widget glassPanel({required Widget child, EdgeInsets padding = const EdgeInsets.all(16)}) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: _isDarkMode
+                    ? Colors.white.withOpacity(.13)
+                    : const Color(0xFFBFA8F5).withOpacity(.48),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF5B21B6).withOpacity(.10),
+                  blurRadius: 22,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: child,
+          ),
+        ),
+      );
+    }
+
+    Widget metaPill(IconData icon, String text) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(_isDarkMode ? .10 : .72),
+          borderRadius: BorderRadius.circular(30),
+          border: Border.all(color: Colors.white.withOpacity(.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: _isDarkMode ? Colors.white : const Color(0xFF6D28D9)),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: _isDarkMode ? Colors.white : const Color(0xFF39245B),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }
 
     return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(color: const Color(0xFFF8F5FF),
-        borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFDCCBFF))),
-      child: Column(children: [
-        Container(width: double.infinity, padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(color: const Color(0xFF581C87), borderRadius: BorderRadius.circular(9)),
-          child: const Text('PANGGUNG / AREA DEPAN', textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 11))),
-        const SizedBox(height: 12),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Column(children: List.generate(10, (rowIndex) => Padding(
-            padding: const EdgeInsets.only(bottom: 7),
-            child: Row(children: List.generate(5, (columnIndex) {
-              final number = rowIndex * 10 + columnIndex + 1;
-              return Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: seat(number)));
-            })),
-          )))),
-          Container(width: 20, margin: const EdgeInsets.symmetric(horizontal: 3),
-            child: Column(children: [for (var i=0; i<10; i++)
-              Container(height: 49, margin: const EdgeInsets.only(bottom: 7),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: const Color(0xFFE7DDF8), borderRadius: BorderRadius.circular(5)),
-                child: const Icon(Icons.more_vert, size: 13, color: Color(0xFF581C87)))])),
-          Expanded(child: Column(children: List.generate(10, (rowIndex) => Padding(
-            padding: const EdgeInsets.only(bottom: 7),
-            child: Row(children: List.generate(5, (columnIndex) {
-              final number = rowIndex * 10 + columnIndex + 6;
-              return Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: seat(number)));
-            })),
-          )))),
-        ]),
-        const SizedBox(height: 4),
-        const Text('LORONG TENGAH', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900,
-          color: Color(0xFF581C87), letterSpacing: 1)),
-      ]),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: _isDarkMode
+              ? const [Color(0xFF111827), Color(0xFF17122A)]
+              : const [Color(0xFFF3EDFF), Color(0xFFF9F7FC), Color(0xFFF8FAFC)],
+        ),
+      ),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        children: [
+          // Poster hero: image backdrop, gradient veil, and floating glass controls.
+          ClipRRect(
+            borderRadius: BorderRadius.circular(28),
+            child: SizedBox(
+              height: 300,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (posterUrl.isNotEmpty)
+                    Image.network(
+                      posterUrl,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const ColoredBox(
+                        color: Color(0xFF4C1D95),
+                        child: Icon(Icons.event_rounded, color: Colors.white54, size: 64),
+                      ),
+                    )
+                  else
+                    const ColoredBox(color: Color(0xFF4C1D95)),
+                  if (posterUrl.isNotEmpty)
+                    BackdropFilter(
+                      filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                      child: Container(color: Colors.black.withOpacity(.18)),
+                    ),
+                  Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0x660D0718),
+                          Color(0x220D0718),
+                          Color(0xE610071F),
+                        ],
+                        stops: [0, .38, 1],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 14,
+                    left: 14,
+                    child: _glassCircleButton(
+                      icon: Icons.arrow_back_rounded,
+                      onTap: () => setState(() => _currentIndex = 0),
+                    ),
+                  ),
+                  Positioned(
+                    top: 14,
+                    right: 14,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(.18),
+                        borderRadius: BorderRadius.circular(30),
+                        border: Border.all(color: Colors.white.withOpacity(.38)),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(30),
+                        child: BackdropFilter(
+                          filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                          child: Text(
+                            category.isEmpty ? 'EVENT' : category.toUpperCase(),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 18,
+                    right: 18,
+                    bottom: 20,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'VOCA TECHXPO  •  EVENT EXPERIENCE',
+                          style: TextStyle(
+                            color: Color(0xFFDCCBFF),
+                            fontSize: 9,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: 7),
+                        Text(
+                          eventName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 25,
+                            height: 1.12,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -.4,
+                            shadows: [Shadow(color: Colors.black45, blurRadius: 12)],
+                          ),
+                        ),
+                        const SizedBox(height: 13),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            metaPill(Icons.calendar_month_rounded, eventDate),
+                            if (location.isNotEmpty)
+                              metaPill(Icons.location_on_rounded, location),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          // Event information in a translucent glass card.
+          glassPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF9B72F2), Color(0xFF5B21B6)],
+                        ),
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                      child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 19),
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Tentang event', style: TextStyle(color: foreground, fontSize: 15, fontWeight: FontWeight.w900)),
+                          Text('Informasi yang dibagikan oleh organizer', style: TextStyle(color: muted, fontSize: 10)),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF7C3AED).withOpacity(.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        price,
+                        style: const TextStyle(color: Color(0xFF7C3AED), fontSize: 12, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                _clientInfoTile(Icons.category_outlined, 'Kategori', category.isEmpty ? '-' : category),
+                _clientInfoTile(Icons.calendar_month_outlined, 'Tanggal', eventDate),
+                _clientInfoTile(
+                  Icons.location_on_outlined,
+                  'Lokasi',
+                  location.isEmpty ? 'Lokasi belum dicantumkan organizer' : location,
+                ),
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Divider(color: muted.withOpacity(.18)),
+                  const SizedBox(height: 8),
+                  Text('Deskripsi', style: TextStyle(color: foreground, fontWeight: FontWeight.w800, fontSize: 12)),
+                  const SizedBox(height: 5),
+                  Text(description, style: TextStyle(color: muted, height: 1.55, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          Row(
+            children: [
+              Container(
+                width: 4,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8B5CF6),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(isSeating ? 'Pilih tempat duduk' : 'Pilih booth favoritmu',
+                        style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: foreground)),
+                    Text('Denah interaktif mengikuti pengaturan Organizer',
+                        style: TextStyle(fontSize: 11, color: muted)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.touch_app_rounded, color: Color(0xFF8B5CF6), size: 22),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          if (count <= 0)
+            _clientEmptyCard(
+              'Denah belum tersedia',
+              'Organizer belum mengatur jumlah booth atau kursi untuk event ini.',
+            )
+          else
+            glassPanel(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF7C3AED), Color(0xFF4C1D95)],
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: [
+                        BoxShadow(color: const Color(0xFF6D28D9).withOpacity(.24), blurRadius: 14, offset: const Offset(0, 5)),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(isSeating ? Icons.event_seat_rounded : Icons.storefront_rounded, color: Colors.white, size: 16),
+                        const SizedBox(width: 8),
+                        Text(
+                          isSeating ? 'PANGGUNG / AREA DEPAN' : 'PETA AREA EVENT · ${category.toUpperCase()}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 10, letterSpacing: .8),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (isSeating)
+                    _buildClientSeatingMap(availableItems, selectedItem)
+                  else
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: 680,
+                        child: _buildClient3DBoothMap(count, availableItems, selectedItem),
+                      ),
+                    ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    children: [
+                      _clientLegend(const Color(0xFFEDE4FF), 'Tersedia'),
+                      _clientLegend(Colors.black, 'Terjual / Approved'),
+                      _clientLegend(const Color(0xFFFBBF24), 'Menunggu approval'),
+                      _clientLegend(const Color(0xFFE5E7EB), 'Ditutup Organizer'),
+                      if (selectedItem != null)
+                        _clientLegend(const Color(0xFF7C3AED), 'Dipilih: $selectedItem'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF8B5CF6).withOpacity(.09),
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: const Color(0xFF8B5CF6).withOpacity(.16)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.event_available_rounded, color: Color(0xFF7C3AED), size: 19),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            '${(availableItems.length - _bookedClientItems.length - _pendingClientItems.length).clamp(0, count)} dari $count ${isSeating ? 'kursi' : 'booth'} tersedia',
+                            style: TextStyle(color: foreground, fontWeight: FontWeight.w900, fontSize: 12),
+                          ),
+                        ),
+                        Text('LIVE STATUS', style: TextStyle(color: muted, fontSize: 8, fontWeight: FontWeight.w900, letterSpacing: .8)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 16),
+
+          glassPanel(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF8B5CF6).withOpacity(.13),
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: const Icon(Icons.map_rounded, color: Color(0xFF7C3AED)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Lokasi event', style: TextStyle(color: foreground, fontWeight: FontWeight.w900, fontSize: 13)),
+                      const SizedBox(height: 5),
+                      Text(
+                        location.isEmpty ? 'Alamat belum diisi organizer.' : location,
+                        style: TextStyle(color: muted, fontSize: 12, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          Container(
+            height: 54,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(colors: [Color(0xFF8B5CF6), Color(0xFF581C87)]),
+              borderRadius: BorderRadius.circular(17),
+              boxShadow: [
+                BoxShadow(color: const Color(0xFF6D28D9).withOpacity(.28), blurRadius: 18, offset: const Offset(0, 8)),
+              ],
+            ),
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.transparent,
+                shadowColor: Colors.transparent,
+                disabledBackgroundColor: Colors.black12,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17)),
+              ),
+              onPressed: _selectedClientLayoutItem == null ? null : _submitClientBooking,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.confirmation_num_outlined, size: 18),
+                  const SizedBox(width: 9),
+                  Text(
+                    _selectedClientLayoutItem == null
+                        ? 'Pilih booth/kursi tersedia'
+                        : 'Lanjutkan dengan $_selectedClientLayoutItem',
+                    style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildClientEventLocationMap(Map<String, dynamic> event, String location) {
-    final rawConfig = event['layout_config'];
-    final config = rawConfig is Map ? Map<String, dynamic>.from(rawConfig) : <String, dynamic>{};
-    final rawMap = config['map_location'];
-    final mapData = rawMap is Map ? Map<String, dynamic>.from(rawMap) : <String, dynamic>{};
-    final lat = double.tryParse((mapData['latitude'] ?? '').toString());
-    final lng = double.tryParse((mapData['longitude'] ?? '').toString());
-    final hasCoordinates = lat != null && lng != null && lat.abs() <= 90 && lng.abs() <= 180;
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: _isDarkMode ? const Color(0xFF1E293B) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0x338B5CF6)),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.map_outlined, color: Color(0xFF8050F6)),
-          const SizedBox(width: 8),
-          Expanded(child: Text('Lokasi Event', style: TextStyle(fontWeight: FontWeight.w800,
-            color: _isDarkMode ? Colors.white : const Color(0xFF2E1065)))),
-          SegmentedButton<gmap.MapType>(
-            segments: const [
-              ButtonSegment(value: gmap.MapType.normal, label: Text('Normal'), icon: Icon(Icons.map_outlined)),
-              ButtonSegment(value: gmap.MapType.satellite, label: Text('Satelit'), icon: Icon(Icons.satellite_alt_outlined)),
-            ],
-            selected: {_clientEventMapType},
-            onSelectionChanged: (value) => setState(() => _clientEventMapType = value.first),
-            showSelectedIcon: false,
-          ),
-        ]),
-        const SizedBox(height: 8),
-        Text(location.isEmpty ? 'Alamat belum diisi organizer.' : location,
-          style: TextStyle(fontSize: 12, color: _isDarkMode ? Colors.white70 : Colors.black54)),
-        const SizedBox(height: 10),
-        if (hasCoordinates)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: SizedBox(
-              height: 260,
-              child: gmap.GoogleMap(
-                key: ValueKey('${event['id']}_${lat}_$lng'),
-                initialCameraPosition: gmap.CameraPosition(
-                  target: gmap.LatLng(lat, lng), zoom: 16),
-                mapType: _clientEventMapType,
-                markers: {
-                  gmap.Marker(
-                    markerId: const gmap.MarkerId('client_event_location'),
-                    position: gmap.LatLng(lat, lng),
-                    infoWindow: gmap.InfoWindow(
-                      title: (event['event_name'] ?? 'Lokasi Event').toString(),
-                      snippet: location,
-                    ),
-                  ),
-                },
-                zoomControlsEnabled: true,
-                zoomGesturesEnabled: true,
-                compassEnabled: true,
-                myLocationButtonEnabled: false,
-                mapToolbarEnabled: true,
-                scrollGesturesEnabled: true,
-                rotateGesturesEnabled: true,
-                tiltGesturesEnabled: true,
+  Widget _glassCircleButton({required IconData icon, required VoidCallback onTap}) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Material(
+          color: Colors.white.withOpacity(.18),
+          child: InkWell(
+            onTap: onTap,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white.withOpacity(.42)),
               ),
-            ),
-          )
-        else
-          Container(
-            width: double.infinity, padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: const Color(0xFFF8F5FF),
-              borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFDCCBFF))),
-            child: const Text(
-              'Titik peta belum tersimpan untuk event ini. Organizer perlu menyimpan ulang lokasi melalui peta agar titik yang sama muncul di client.',
-              style: TextStyle(fontSize: 11, color: Color(0xFF777493), height: 1.4),
+              child: Icon(icon, color: Colors.white, size: 21),
             ),
           ),
-      ]),
+        ),
+      ),
     );
   }
 
@@ -1559,39 +2305,47 @@ class _DashboardScreenState extends State<DashboardScreen>
     return Container(padding: const EdgeInsets.all(20), decoration: BoxDecoration(color: _isDarkMode ? const Color(0xFF1E293B) : Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0x338B5CF6))), child: Column(children: [const Icon(Icons.event_busy_outlined, size: 34, color: Color(0xFF8B5CF6)), const SizedBox(height: 8), Text(title, style: const TextStyle(fontWeight: FontWeight.bold)), const SizedBox(height: 4), Text(message, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: Colors.grey))]));
   }
 
+  // Halaman Rating & Ulasan Client terhubung ke Supabase.
+  Widget _buildClientRatingPage() {
+    final brightness = _isDarkMode ? Brightness.dark : Brightness.light;
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF6B21A8),
+      brightness: brightness,
+    );
+    return Theme(
+      data: Theme.of(context).copyWith(
+        brightness: brightness,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: _isDarkMode
+            ? const Color(0xFF0F172A)
+            : const Color(0xFFF8FAFC),
+        cardColor: _isDarkMode ? const Color(0xFF1E293B) : Colors.white,
+        textTheme: Theme.of(context).textTheme.apply(
+          bodyColor: _isDarkMode ? Colors.white : const Color(0xFF1E293B),
+          displayColor: _isDarkMode ? Colors.white : const Color(0xFF1E293B),
+        ),
+      ),
+      child: RatingReviewsScreen(isDarkMode: _isDarkMode),
+    );
+  }
+
   Widget _buildClientOrdersPage() {
-    return Container(
-      color: _isDarkMode ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Text('Pesanan Saya', style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800, color: _isDarkMode ? Colors.white : const Color(0xFF2E1065))),
-          const SizedBox(height: 5),
-          Text('Pantau status pemesanan, jadwal, lokasi, dan denah booth atau kursi kamu.', style: TextStyle(fontSize: 12, color: _isDarkMode ? Colors.white60 : Colors.black54)),
-          const SizedBox(height: 22),
-          _clientEmptyCard(
-            'Belum ada pesanan',
-            'Event yang sudah kamu pesan akan muncul di sini, lengkap dengan poster, jadwal, lokasi, nomor booth/kursi, denah, dan status pembayaran.',
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: () => setState(() => _currentIndex = 0),
-            icon: const Icon(Icons.explore_outlined),
-            label: const Text('Lihat Event di Dashboard'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFF6D28D9),
-              side: const BorderSide(color: Color(0xFF8B5CF6)),
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+    return ClientOrdersScreen(
+      isDarkMode: _isDarkMode,
+      onExploreEvents: () => setState(() => _currentIndex = 0),
+      onPayAgain: (booking, event) async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => BookingPaymentScreen(
+              booking: booking,
+              event: event,
+              isDarkMode: _isDarkMode,
+              onViewOrders: () => Navigator.pop(context),
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            'Catatan: halaman ini sudah disiapkan dari sisi tampilan. Penyimpanan pesanan dan verifikasi pembayaran perlu disambungkan ke tabel booking/payment yang sesuai dengan database proyek.',
-            style: TextStyle(fontSize: 11, height: 1.45, color: _isDarkMode ? Colors.white54 : Colors.black45),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -2587,7 +3341,30 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   void _openBoothFlow() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const BoothOnboardingScreen()),
+      MaterialPageRoute<void>(
+        builder: (_) {
+          final brightness = _isDarkMode ? Brightness.dark : Brightness.light;
+          final scheme = ColorScheme.fromSeed(
+            seedColor: const Color(0xFF6B21A8),
+            brightness: brightness,
+          );
+          return Theme(
+            data: Theme.of(context).copyWith(
+              brightness: brightness,
+              colorScheme: scheme,
+              scaffoldBackgroundColor: _isDarkMode
+                  ? const Color(0xFF0F172A)
+                  : const Color(0xFFF8FAFC),
+              cardColor: _isDarkMode ? const Color(0xFF1E293B) : Colors.white,
+              textTheme: Theme.of(context).textTheme.apply(
+                bodyColor: _isDarkMode ? Colors.white : const Color(0xFF1E293B),
+                displayColor: _isDarkMode ? Colors.white : const Color(0xFF1E293B),
+              ),
+            ),
+            child: const BoothOnboardingScreen(),
+          );
+        },
+      ),
     );
   }
 
@@ -2644,29 +3421,51 @@ class _DashboardScreenState extends State<DashboardScreen>
                     ),
                   ),
                   const SizedBox(width: 14),
-                  Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 38,
+                        backgroundColor: const Color(0xFF6D28D9),
+                        backgroundImage: (_profileAvatarUrl != null &&
+                                _profileAvatarUrl!.startsWith('http'))
+                            ? NetworkImage(_profileAvatarUrl!)
+                            : null,
+                        child: (_profileAvatarUrl == null ||
+                                !_profileAvatarUrl!.startsWith('http'))
+                            ? const Icon(Icons.person_rounded,
+                                size: 43, color: Colors.white)
+                            : null,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: purple.withOpacity(0.25),
-                          blurRadius: 16,
-                          offset: const Offset(0, 5),
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: Material(
+                          color: const Color(0xFF2563EB),
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: _uploadingProfileAvatar
+                                ? null
+                                : _pickAndUploadClientAvatar,
+                            child: Padding(
+                              padding: const EdgeInsets.all(7),
+                              child: _uploadingProfileAvatar
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.camera_alt_rounded,
+                                      size: 15, color: Colors.white),
+                            ),
+                          ),
                         ),
-                      ],
-                    ),
-                    child: const Icon(
-                      Icons.person_rounded,
-                      size: 43,
-                      color: Colors.white,
-                    ),
+                      ),
+                    ],
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -2674,7 +3473,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Kelompok 5 - Voca-techXpo',
+                          _profileName,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2686,7 +3485,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'marketplace_booth@voca-techxpo.ac.id',
+                          _profileEmail.isEmpty ? 'Email belum tersedia' : _profileEmail,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12, color: subTextColor),
@@ -3075,6 +3874,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                           onChanged: (value) {
                             if (value != null) {
                               setState(() => _isDarkMode = value);
+                              AppAppearance.setDarkMode(value);
                             }
                           },
                         ),
@@ -3149,22 +3949,15 @@ class _DashboardScreenState extends State<DashboardScreen>
                             fontWeight: FontWeight.w600,
                           ),
                           items: const [
-                            DropdownMenuItem(
-                              value: 'ppins',
-                              child: Text('Poppins'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'geist',
-                              child: Text('Geist'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'outfit',
-                              child: Text('Outfit'),
-                            ),
+                            DropdownMenuItem(value: 'Poppins', child: Text('Poppins')),
+                            DropdownMenuItem(value: 'Roboto', child: Text('Roboto')),
+                            DropdownMenuItem(value: 'Space Grotesk', child: Text('Space Grotesk')),
+                            DropdownMenuItem(value: 'Californian', child: Text('Californian')),
                           ],
                           onChanged: (value) {
                             if (value != null) {
                               setState(() => _selectedFont = value);
+                              AppAppearance.setFontFamily(value);
                             }
                           },
                         ),
@@ -3527,157 +4320,3 @@ class _DashboardScreenState extends State<DashboardScreen>
 // ==================== 5. DASHBOARD SCREEN ORGANIZER ====================
 // Dashboard Organizer terpisah dari Dashboard Client.
 // Role akun dibaca dari public.profiles pada proses login.
-
-class _ClientRealisticTree3DPainter extends CustomPainter {
-  final Paint _paint = Paint()..isAntiAlias = true;
-
-  void _ellipse(
-    Canvas canvas,
-    Rect rect,
-    List<Color> colors, {
-    Alignment begin = Alignment.topLeft,
-    Alignment end = Alignment.bottomRight,
-    double radius = 0,
-  }) {
-    _paint
-      ..shader = LinearGradient(
-        begin: begin,
-        end: end,
-        colors: colors,
-      ).createShader(rect)
-      ..style = PaintingStyle.fill;
-    canvas.drawOval(rect, _paint);
-    _paint.shader = null;
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    // Bayangan pohon di permukaan tanah.
-    _paint
-      ..shader = const RadialGradient(
-        colors: [Color(0x55321F12), Color(0x22321F12), Color(0x00321F12)],
-      ).createShader(Rect.fromCenter(
-        center: Offset(w * .52, h * .91),
-        width: w * .98,
-        height: h * .22,
-      ));
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(w * .52, h * .91),
-        width: w * .98,
-        height: h * .22,
-      ),
-      _paint,
-    );
-    _paint.shader = null;
-
-    // Batang pohon: sedikit miring agar tidak terlihat seperti ikon datar.
-    final trunk = ui.Path()
-      ..moveTo(w * .43, h * .88)
-      ..quadraticBezierTo(w * .47, h * .72, w * .46, h * .52)
-      ..lineTo(w * .60, h * .52)
-      ..quadraticBezierTo(w * .55, h * .72, w * .66, h * .89)
-      ..close();
-
-    _paint
-      ..shader = const LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: [
-          Color(0xFF603719),
-          Color(0xFF9A5B2B),
-          Color(0xFFC18445),
-          Color(0xFF75431F),
-        ],
-        stops: [0, .28, .58, 1],
-      ).createShader(Rect.fromLTWH(w * .4, h * .5, w * .3, h * .4));
-    canvas.drawPath(trunk, _paint);
-    _paint.shader = null;
-
-    // Garis tekstur kulit batang.
-    final bark = Paint()
-      ..color = const Color(0x8870442A)
-      ..strokeWidth = 0.8
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-    canvas.drawLine(Offset(w * .49, h * .61), Offset(w * .48, h * .82), bark);
-    canvas.drawLine(Offset(w * .56, h * .58), Offset(w * .59, h * .84), bark);
-    canvas.drawLine(Offset(w * .53, h * .69), Offset(w * .55, h * .75), bark);
-
-    // Cabang yang tampak di sela tajuk.
-    final branches = Paint()
-      ..color = const Color(0xFF75451F)
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(w * .52, h * .57), Offset(w * .29, h * .35), branches);
-    canvas.drawLine(Offset(w * .53, h * .54), Offset(w * .76, h * .31), branches);
-    canvas.drawLine(Offset(w * .51, h * .49), Offset(w * .49, h * .27), branches);
-
-    // Lapisan tajuk bagian belakang untuk memberi volume.
-    _ellipse(canvas, Rect.fromLTWH(w * .10, h * .12, w * .48, h * .43),
-        const [Color(0xFF7CCB68), Color(0xFF237B35)]);
-    _ellipse(canvas, Rect.fromLTWH(w * .40, h * .04, w * .48, h * .48),
-        const [Color(0xFF8ED875), Color(0xFF267D36)]);
-    _ellipse(canvas, Rect.fromLTWH(w * .22, h * .00, w * .55, h * .48),
-        const [Color(0xFF9BE17D), Color(0xFF348C3D)]);
-
-    // Gumpalan daun depan dengan gradasi gelap-terang.
-    _ellipse(canvas, Rect.fromLTWH(w * .02, h * .27, w * .48, h * .34),
-        const [Color(0xFF65B94F), Color(0xFF176B2D)]);
-    _ellipse(canvas, Rect.fromLTWH(w * .47, h * .24, w * .49, h * .37),
-        const [Color(0xFF62B84D), Color(0xFF155F2A)]);
-    _ellipse(canvas, Rect.fromLTWH(w * .20, h * .20, w * .60, h * .43),
-        const [Color(0xFF78CA5D), Color(0xFF1D7832)]);
-
-    // Sorotan daun di sisi yang terkena cahaya.
-    _ellipse(canvas, Rect.fromLTWH(w * .20, h * .12, w * .25, h * .15),
-        const [Color(0xCCB7F28D), Color(0x0079C65B)]);
-    _ellipse(canvas, Rect.fromLTWH(w * .55, h * .16, w * .20, h * .13),
-        const [Color(0xAA9FE477), Color(0x0079C65B)]);
-
-    // Daun-daun kecil sebagai tekstur tajuk, bukan lingkaran tunggal.
-    final leafPaint = Paint()..isAntiAlias = true;
-    final leaves = <(double, double, double, Color)>[
-      (.20, .34, .055, Color(0xFFB2E982)),
-      (.31, .24, .045, Color(0xFFC1F095)),
-      (.43, .31, .050, Color(0xFF9BDD70)),
-      (.62, .25, .050, Color(0xFFB1E985)),
-      (.76, .36, .045, Color(0xFF8ED36A)),
-      (.18, .47, .045, Color(0xFF8BD366)),
-      (.39, .48, .050, Color(0xFF9FE078)),
-      (.59, .45, .045, Color(0xFF8BD166)),
-      (.79, .48, .050, Color(0xFF78C65A)),
-    ];
-    for (final leaf in leaves) {
-      leafPaint.color = leaf.$4;
-      canvas.save();
-      canvas.translate(w * leaf.$1, h * leaf.$2);
-      canvas.rotate(-.55);
-      canvas.drawOval(
-        Rect.fromCenter(
-          center: Offset.zero,
-          width: w * leaf.$3 * 1.8,
-          height: w * leaf.$3,
-        ),
-        leafPaint,
-      );
-      canvas.restore();
-    }
-
-    // Kontur bayangan bawah tajuk untuk efek volume 3D.
-    _paint
-      ..shader = const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color(0x00104420), Color(0x66345F27)],
-      ).createShader(Rect.fromLTWH(w * .12, h * .40, w * .78, h * .20));
-    canvas.drawOval(Rect.fromLTWH(w * .12, h * .43, w * .78, h * .17), _paint);
-    _paint.shader = null;
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}

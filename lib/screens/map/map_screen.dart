@@ -15,7 +15,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart' as gmap;
 
 import '../../widgets/starry_sky.dart';
 import '../../widgets/realistic_tree_3d_painter.dart';
-import '../shared/shared_messages_screen.dart';
+import '../shared/chat_rooms_screen.dart';
 import '../organizer/booth_onboarding_screen.dart';
 import '../auth/login_screen.dart';
 
@@ -454,14 +454,14 @@ class _DashboardScreenState extends State<DashboardScreen>
       case 1:
         return _buildProfileContent(context);
       case 2:
-        return SharedMessagesScreen(
+        return ChatRoomsScreen(
           isOrganizer: false,
           onBack: () {
             setState(() => _currentIndex = 0);
           },
         );
       case 3:
-        return SharedMessagesScreen(
+        return ChatRoomsScreen(
           isOrganizer: false,
           onBack: () {
             setState(() => _currentIndex = 0);
