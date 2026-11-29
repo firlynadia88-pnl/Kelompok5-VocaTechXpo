@@ -496,13 +496,49 @@ async function createDanaPayment({ booking, total, platform, res }) {
   }
 }
 
+function getPaymentRequestBody(req) {
+  const body = req.body;
+
+  if (body && typeof body === 'object' && !Buffer.isBuffer(body)) {
+    return body;
+  }
+
+  if (Buffer.isBuffer(body)) {
+    try {
+      return JSON.parse(body.toString('utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  if (typeof body === 'string') {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return {};
+    }
+  }
+
+  return {};
+}
+
 async function createPaymentHandler(req, res) {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) return publicError(res, 401, 'Sesi login tidak valid. Silakan login kembali.');
-    const bookingId = String(req.body?.bookingId || '').trim();
-    const platform = String(req.body?.platform || 'APP').toUpperCase() === 'WEB' ? 'WEB' : 'APP';
-    if (!bookingId) return publicError(res, 400, 'bookingId wajib diisi.');
+
+    // Normalisasi body membantu kompatibilitas Express dan Netlify Functions.
+    const requestBody = getPaymentRequestBody(req);
+    const bookingId = String(
+      requestBody.bookingId || requestBody.booking_id || ''
+    ).trim();
+    const platform = String(requestBody.platform || 'APP').toUpperCase() === 'WEB'
+      ? 'WEB'
+      : 'APP';
+
+    if (!bookingId) {
+      return publicError(res, 400, 'bookingId wajib diisi. Kirim bookingId pada JSON request body.');
+    }
 
     const owned = await getOwnedPendingBooking(bookingId, user.id);
     if (owned.error) return publicError(res, owned.error.status, owned.error.message);
