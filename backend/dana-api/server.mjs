@@ -772,12 +772,17 @@ if (PAYMENT_MODE === 'dana') {
   app.post('/v1.0/debit/notify', (_req, res) => publicError(res, 404, 'DANA webhook tidak aktif saat PAYMENT_MODE=mock.'));
 }
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`VOCA-TechXpo payment API listening on port ${PORT}`);
-  console.log(`PAYMENT_MODE=${PAYMENT_MODE.toUpperCase()}`);
-  if (PAYMENT_MODE === 'mock') {
-    console.log('MOCK MODE: no DANA API call and no real money is processed.');
-  } else {
-    console.log(`DANA environment: ${(process.env.DANA_ENV || 'sandbox').toUpperCase()}`);
-  }
-});
+export { app };
+
+if (process.env.NETLIFY !== 'true' && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`VOCA-TechXpo payment API listening on port ${PORT}`);
+    console.log(`PAYMENT_MODE=${PAYMENT_MODE.toUpperCase()}`);
+
+    if (PAYMENT_MODE === 'mock') {
+      console.log('MOCK MODE: no DANA API call and no real money is processed.');
+    } else {
+      console.log(`DANA environment: ${(process.env.DANA_ENV || 'sandbox').toUpperCase()}`);
+    }
+  });
+}
